@@ -263,7 +263,7 @@ The refresh-token cookie is `Secure` when `ENVIRONMENT=Production` unless `COOKI
 
 ## Branching & PR Workflow
 
-This repo is a shared boilerplate/template (`main`) that individual UI projects (e.g. `openrvdas`) branch off of. There are two parallel tracks, mirrored in both `frontend` and `backend`:
+This repo is a shared boilerplate/template (`main`) that individual UI projects (e.g. `openrvdas`, this branch) branch off of. There are two parallel tracks, mirrored in both `frontend` and `backend`:
 
 ```
 main                              — shared template baseline
