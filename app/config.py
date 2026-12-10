@@ -25,6 +25,19 @@ class Settings(BaseSettings):
 
     frontend_url: str = "http://localhost:5173"
 
+    # Outgoing email (see app/mailer.py). SMTP is used when SMTP_HOST is set,
+    # otherwise SendGrid when SENDGRID_API_KEY is set; with neither, no email
+    # is sent. EMAIL_FROM falls back to SENDGRID_FROM_EMAIL.
+    email_from: Optional[str] = None
+
+    smtp_host: Optional[str] = None
+    smtp_port: int = 587
+    smtp_username: Optional[str] = None
+    smtp_password: Optional[str] = None
+    smtp_starttls: bool = True  # upgrade with STARTTLS (port 587)
+    smtp_ssl: bool = False  # implicit TLS (port 465); overrides SMTP_STARTTLS
+    smtp_timeout: float = 10.0  # seconds
+
     sendgrid_api_key: Optional[str] = None
     sendgrid_from_email: Optional[str] = None
 
