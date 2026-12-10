@@ -91,7 +91,8 @@ HTTP Request → FastAPI Route (app/api/*.py)
 - **`app/config.py`** — `Settings` via pydantic-settings, loaded from `.env`.
 - **`app/models.py`** — SQLAlchemy ORM models: `User`, `Role` (M2M via `user_roles`), `APIKey`, `APIKeyPermission`, `PasswordResetToken`, `RefreshToken`. All share the same `Base`.
 - **`app/schemas.py`** — Pydantic v2 schemas for all models.
-- **`app/utils.py`** — Password hashing (bcrypt), API key hashing (SHA-256), SendGrid email helper.
+- **`app/utils.py`** — Password hashing (bcrypt), API key hashing (SHA-256), password reset email.
+- **`app/mailer.py`** — Outgoing email: `send_email()` over SMTP or SendGrid, chosen by configuration (`email_transport()`, `email_configured()`). Never log message bodies; reset emails contain live tokens.
 - **`app/db/session.py`** — Async SQLAlchemy engine + `AsyncSessionLocal`. `init_db()` calls `create_all` on startup.
 - **`app/db/`** — Plain async CRUD functions (no base class); one file per domain (`users.py`, `apikeys.py`, `auth.py`).
 
@@ -154,11 +155,20 @@ ACCESS_TOKEN_EXPIRE_MINUTES=15
 REFRESH_TOKEN_EXPIRE_DAYS=7
 ENVIRONMENT=Development
 FRONTEND_URL=http://localhost:5173
-SENDGRID_API_KEY=          # Optional
+EMAIL_FROM=                # Optional; sender address (falls back to SENDGRID_FROM_EMAIL)
+SMTP_HOST=                 # Optional; turns on SMTP (takes precedence over SendGrid)
+SMTP_PORT=587
+SMTP_USERNAME=             # Login only when both username and password are set
+SMTP_PASSWORD=
+SMTP_STARTTLS=true         # STARTTLS (port 587)
+SMTP_SSL=false             # Implicit TLS (port 465); overrides SMTP_STARTTLS
+SENDGRID_API_KEY=          # Optional; used when SMTP_HOST is unset
 SENDGRID_FROM_EMAIL=       # Optional
 DEFAULT_ADMIN_USERNAME=admin
 DEFAULT_ADMIN_PASSWORD=admin
 ```
+
+With no transport configured, no email is sent; the password reset link is logged only when `ENVIRONMENT=Development`. For local testing, `./start.sh` in Development starts a Mailpit container (`development-only` profile; web UI at `http://localhost:8025`); point the backend at it with `SMTP_HOST=mailpit SMTP_PORT=1025 SMTP_STARTTLS=false`.
 
 API docs available at `http://localhost:8000/docs` when running.
 

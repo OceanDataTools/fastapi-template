@@ -62,8 +62,29 @@ FRONTEND_URL=http://localhost:5173
 ENVIRONMENT=Development
 
 ###############################################################################
-# Email Settings
+# Email Settings (password reset)
+#
+# SMTP is used when SMTP_HOST is set, otherwise SendGrid when SENDGRID_API_KEY
+# is set. With neither, no email is sent. EMAIL_FROM is the sender address for
+# either (falls back to SENDGRID_FROM_EMAIL).
 ###############################################################################
+#EMAIL_FROM=noreply@oceandatatools.org
+
+# --- SMTP (any provider or mail relay) ---
+#SMTP_HOST=smtp.example.org
+#SMTP_PORT=587
+#SMTP_USERNAME=
+#SMTP_PASSWORD=
+#SMTP_STARTTLS=true   # STARTTLS on port 587
+#SMTP_SSL=false       # implicit TLS on port 465 (overrides SMTP_STARTTLS)
+
+# --- Local testing with Mailpit (docker-compose development-only profile,
+#     web UI at http://localhost:8025); use SMTP_HOST=localhost outside Docker ---
+#SMTP_HOST=mailpit
+#SMTP_PORT=1025
+#SMTP_STARTTLS=false
+
+# --- SendGrid ---
 #SENDGRID_API_KEY=SG.xxxxxxx
 #SENDGRID_FROM_EMAIL=noreply@oceandatatools.org
 EOF

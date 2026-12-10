@@ -65,6 +65,23 @@ services:
     profiles:
       - sqlite-db
 
+  # -----------------------------
+  # Development email catcher
+  # -----------------------------
+  # Catches outgoing email so password reset can be tested without a real
+  # mail provider. Web UI at http://localhost:8025. To use it, set
+  # SMTP_HOST=mailpit, SMTP_PORT=1025, SMTP_STARTTLS=false and EMAIL_FROM in
+  # .env (use SMTP_HOST=localhost when running the backend outside Docker).
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: mailpit
+    ports:
+      - "8025:8025"
+      - "1025:1025"
+    restart: unless-stopped
+    profiles:
+      - development-only
+
 volumes:
   timescale_data:
   pgadmin_data:
