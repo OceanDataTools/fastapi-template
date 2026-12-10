@@ -13,8 +13,7 @@ sqlalchemy>=2.1.10,<3
 greenlet>=3.5.6,<4
 python-multipart>=0.0.34,<0.0.35
 pydantic-settings>=2.16.4,<3
-# bcrypt 5 rejects passwords over 72 bytes; raised in #71 with a length check.
-bcrypt>=4.3.0,<5
+bcrypt>=5.1.0,<6
 pyjwt>=2.15.1,<3
 python-dotenv>=1.2.4,<2
 aiosqlite>=0.22.1,<0.23

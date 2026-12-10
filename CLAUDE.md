@@ -48,7 +48,7 @@ docker compose exec <backend service> python -m app.scripts.users reset-password
 
 - Passwords are asked for twice without echoing; scripts pass one on stdin with `--password-stdin`. Never add an option that takes a password as an argument (it would show in `ps` and shell history).
 - `reset-password` and `disable` revoke the user's refresh tokens, signing them out everywhere; an access token already issued lasts until it expires.
-- Exits 1 on errors (unknown user, mismatched passwords, duplicate username/email, unknown role).
+- Exits 1 on errors (unknown user, mismatched passwords, a password under 8 characters or over 72 bytes, duplicate username/email, unknown role).
 
 ### First admin account
 
@@ -121,7 +121,7 @@ HTTP Request → FastAPI Route (app/api/*.py)
 - **`app/config.py`** — `Settings` via pydantic-settings, loaded from `.env`.
 - **`app/models.py`** — SQLAlchemy ORM models: `User`, `Role` (M2M via `user_roles`), `APIKey`, `APIKeyPermission`, `PasswordResetToken`, `RefreshToken`. All share the same `Base`.
 - **`app/schemas.py`** — Pydantic v2 schemas for all models.
-- **`app/utils.py`** — Password hashing (bcrypt), API key hashing (SHA-256), password reset email.
+- **`app/utils.py`** — Password hashing (bcrypt), API key hashing (SHA-256), password reset email. `password_problem()` is the one password rule (8 characters to 72 bytes of UTF-8, bcrypt's limit; bcrypt 5 raises above it): the API schemas use it through `schemas.NewPassword`, and so does the command-line tool. Any new place that sets a password must use it too.
 - **`app/mailer.py`** — Outgoing email: `send_email()` over SMTP or SendGrid, chosen by configuration (`email_transport()`, `email_configured()`). Never log message bodies; reset emails contain live tokens.
 - **`app/db/session.py`** — Async SQLAlchemy engine + `AsyncSessionLocal`. `init_db()` calls `create_all` on startup.
 - **`app/db/`** — Plain async CRUD functions (no base class); one file per domain (`users.py`, `apikeys.py`, `auth.py`).
@@ -170,7 +170,7 @@ Controlled by `DATABASE_URL` in `.env`:
 |--------|------|---------|
 | `auth` | None/Optional | JWT login, refresh, logout, `GET /auth/features`; registration and password reset only when enabled (see below) |
 | `apikeys` | JWT | CRUD for API keys and permissions |
-| `profile` | JWT | Current user profile and password |
+| `profile` | JWT | Current user profile; the password changes only through `POST /profile/change-password`, which checks the current one |
 | `users` | JWT, or public + rate limited while self-registration is on | Username/email availability checks |
 | `examples` | Various | Auth pattern reference (not for production) |
 

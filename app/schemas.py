@@ -1,8 +1,21 @@
 # app/schemas.py
 from datetime import datetime
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
-from pydantic import UUID4, BaseModel, EmailStr, Field, field_serializer
+from pydantic import UUID4, AfterValidator, BaseModel, EmailStr, Field, field_serializer
+
+from app.utils import password_problem
+
+
+def _check_new_password(value: str) -> str:
+    problem = password_problem(value)
+    if problem:
+        raise ValueError(problem)
+    return value
+
+
+# A password being set: at least 8 characters, at most 72 bytes (bcrypt's limit).
+NewPassword = Annotated[str, AfterValidator(_check_new_password)]
 
 
 class RoleSchema(BaseModel):
@@ -35,16 +48,18 @@ class ProfileUpdateSchema(BaseModel):
     username: Optional[str] = None
     full_name: Optional[str] = None
     email: Optional[EmailStr] = None
-    password: Optional[str] = None
 
+    # Passwords change only through /profile/change-password, which checks the
+    # current one; reject a password (or any unknown field) here with 422.
     model_config = {
         "from_attributes": True,  # enables ORM object parsing in Pydantic v2
+        "extra": "forbid",
     }
 
 
 class ProfileUpdatePasswordSchema(BaseModel):
     current_password: str = Field(..., min_length=1)
-    new_password: str = Field(..., min_length=8)
+    new_password: NewPassword
 
 
 class RefreshTokenSchema(BaseModel):
@@ -62,7 +77,7 @@ class RegisterUserSchema(BaseModel):
     username: str
     full_name: Optional[str] = None
     email: EmailStr
-    password: str
+    password: NewPassword
 
     model_config = {
         "from_attributes": True,  # enables ORM object parsing in Pydantic v2
@@ -88,7 +103,7 @@ class UserSchema(BaseModel):
 
 class ResetPasswordSchema(BaseModel):
     token: str
-    new_password: str = Field(min_length=8)
+    new_password: NewPassword
 
 
 class ForgotPasswordSchema(BaseModel):
