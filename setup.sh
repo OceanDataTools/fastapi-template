@@ -75,6 +75,11 @@ ENVIRONMENT=Development
 # /docs, /redoc and /openapi.json: unset means on in Development, off otherwise
 #EXPOSE_API_DOCS=false
 
+# Secure flag on the login cookie: unset means on in Production only. Set false
+# only for a Production deployment served over plain HTTP on a trusted network
+# (browsers drop Secure cookies there, logging users out on every reload).
+#COOKIE_SECURE=false
+
 ###############################################################################
 # Optional auth features (routes that are off don't exist)
 ###############################################################################

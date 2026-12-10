@@ -238,6 +238,7 @@ REFRESH_TOKEN_EXPIRE_DAYS=7  # login session length; refreshing doesn't extend i
 REFRESH_REUSE_GRACE_SECONDS=30  # Optional; see "Login sessions and refresh tokens"
 ENVIRONMENT=Development
 EXPOSE_API_DOCS=           # Optional; /docs, /redoc, /openapi.json. Unset: on only in Development
+COOKIE_SECURE=             # Optional; Secure flag on the login cookie. Unset: on only in Production
 FRONTEND_URL=http://localhost:5173
 ALLOW_SELF_REGISTER=false  # POST /auth/register; off by default
 ALLOW_PASSWORD_RESET=true  # also needs an email transport below
@@ -257,6 +258,8 @@ DEFAULT_ADMIN_PASSWORD=<random, from setup.sh>   # no default; without it no adm
 With no transport configured, no email is sent; the password reset link is logged only when `ENVIRONMENT=Development`. For local testing, `./start.sh` in Development starts a Mailpit container (`development-only` profile; web UI at `http://localhost:8025`); point the backend at it with `SMTP_HOST=mailpit SMTP_PORT=1025 SMTP_STARTTLS=false`.
 
 API docs are at `http://localhost:8000/docs` (and `/redoc`, `/openapi.json`) when `ENVIRONMENT=Development`. Elsewhere all three return 404 unless `EXPOSE_API_DOCS=true`; `EXPOSE_API_DOCS=false` turns them off in Development too. The setting is read once, when the app is built.
+
+The refresh-token cookie is `Secure` when `ENVIRONMENT=Production` unless `COOKIE_SECURE` says otherwise. Browsers drop `Secure` cookies on plain-HTTP pages (`localhost` excepted), and the frontend restores the session from that cookie, so a Production deployment served over HTTP logs users out on every reload unless `COOKIE_SECURE=false`. That sends the session cookie unencrypted: use it only on a trusted network, and prefer HTTPS.
 
 ## Branching & PR Workflow
 
