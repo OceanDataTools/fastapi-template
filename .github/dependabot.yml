@@ -10,10 +10,13 @@ updates:
       interval: weekly
     open-pull-requests-limit: 10
     groups:
-      # Contributor-only tools: one PR for all of them.
+      # Contributor-only tools: one PR for all of them, majors included (a new
+      # black/isort/mypy major needs the same check whichever tool it is).
+      # Dependabot widens ranges on a major (">=25,<27"): move the caret
+      # instead, and update requirements.txt for runtime packages.
       dev-tools:
         dependency-type: development
-        update-types: ["minor", "patch"]
+        update-types: ["major", "minor", "patch"]
 
   - package-ecosystem: github-actions
     directory: /
