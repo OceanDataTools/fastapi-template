@@ -12,6 +12,8 @@ if [ ! -f ".env" ]; then
   echo "Creating default .env file..."
 
   SECRET_KEY=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
+  # A random first admin password; there is no built-in default.
+  ADMIN_PASSWORD=$(python3 -c "import secrets; print(secrets.token_urlsafe(12))")
 
   cat > .env <<EOF
 ###############################################################################
@@ -42,9 +44,12 @@ DATABASE_URL=sqlite+aiosqlite:///./db.sqlite3
 
 ###############################################################################
 # Default admin account - DELETE AFTER DB INITIALIZATION
+# Read only by the first migration. Without DEFAULT_ADMIN_PASSWORD no admin is
+# created; use `python -m app.scripts.users create ... --role admin` instead.
+# Reset a lost password with `python -m app.scripts.users reset-password <user>`.
 ###############################################################################
 DEFAULT_ADMIN_USERNAME=admin
-DEFAULT_ADMIN_PASSWORD=admin
+DEFAULT_ADMIN_PASSWORD=$ADMIN_PASSWORD
 DEFAULT_ADMIN_FULLNAME=Administrator
 DEFAULT_ADMIN_EMAIL=odt_project_admin@oceandatatool.org
 
@@ -68,6 +73,7 @@ ENVIRONMENT=Development
 #SENDGRID_FROM_EMAIL=noreply@oceandatatools.org
 EOF
   echo ".env created."
+  echo "Initial admin login (created on first migration): admin / ${ADMIN_PASSWORD}"
 else
   echo ".env already exists, skipping."
 fi

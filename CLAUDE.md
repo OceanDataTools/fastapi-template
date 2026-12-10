@@ -33,6 +33,27 @@ docker run -e DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/db -e SECRET
 
 `entrypoint.sh` runs `app/scripts/wait_for_db.py` (retries `SELECT 1` with backoff, creates the target Postgres DB if missing, skipped for SQLite), then `alembic upgrade head`, then uvicorn (`--reload` when `ENVIRONMENT=Development`). Optional runtime vars: `DB_WAIT_TIMEOUT` (seconds, default 60) and `RUN_MIGRATIONS=false` (to run migrations as a separate job/init container).
 
+## User Accounts from the Command Line
+
+`app/scripts/users.py` manages accounts on the server, without the web UI or email. It's the supported way to recover a lost password:
+
+```bash
+poetry run python -m app.scripts.users list
+poetry run python -m app.scripts.users reset-password <username>
+poetry run python -m app.scripts.users create <username> --email <email> [--role admin] [--full-name "..."]
+poetry run python -m app.scripts.users disable <username>    # and: enable
+# Docker:
+docker compose exec <backend service> python -m app.scripts.users reset-password <username>
+```
+
+- Passwords are asked for twice without echoing; scripts pass one on stdin with `--password-stdin`. Never add an option that takes a password as an argument (it would show in `ps` and shell history).
+- `reset-password` and `disable` revoke the user's refresh tokens, signing them out everywhere; an access token already issued lasts until it expires.
+- Exits 1 on errors (unknown user, mismatched passwords, duplicate username/email, unknown role).
+
+### First admin account
+
+The initial migration creates the first admin from `DEFAULT_ADMIN_*` only when `DEFAULT_ADMIN_PASSWORD` is set. There is no default password: without one, the migration creates the roles but no admin, and you run `python -m app.scripts.users create <name> --email <email> --role admin`. `setup.sh` generates a random `DEFAULT_ADMIN_PASSWORD` and prints it once.
+
 ## Database Migrations
 
 ```bash
@@ -157,7 +178,7 @@ FRONTEND_URL=http://localhost:5173
 SENDGRID_API_KEY=          # Optional
 SENDGRID_FROM_EMAIL=       # Optional
 DEFAULT_ADMIN_USERNAME=admin
-DEFAULT_ADMIN_PASSWORD=admin
+DEFAULT_ADMIN_PASSWORD=<random, from setup.sh>   # no default; without it no admin is created
 ```
 
 API docs available at `http://localhost:8000/docs` when running.

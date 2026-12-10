@@ -45,8 +45,12 @@ class Settings(BaseSettings):
             f"{data.get('postgres_db')}"
         )
 
+    # Read only by the initial migration, to create the first admin account.
+    # There is deliberately no default password: without DEFAULT_ADMIN_PASSWORD
+    # the migration skips the admin, which is then created with
+    # `python -m app.scripts.users create <name> --email <email> --role admin`.
     default_admin_username: Optional[str] = "admin"
-    default_admin_password: Optional[str] = "admin"
+    default_admin_password: Optional[str] = None
     default_admin_fullname: Optional[str] = "Administrator"
     default_admin_email: Optional[str] = "odt_project_admin@oceandatatools.org"
 
