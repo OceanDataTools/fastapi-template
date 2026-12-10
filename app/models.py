@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 from uuid import uuid4
 
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Table
@@ -179,22 +180,37 @@ class PasswordResetToken(Base):
 # RefreshToken
 # -------------------
 class RefreshToken(Base):
+    """One refresh token of a login session (see app/db/auth.py).
+
+    Only the SHA-256 of the token is stored. Each refresh replaces the token
+    with a new one and marks the old row rotated; the old row is kept until
+    the session expires so that presenting it again can be recognised.
+    """
+
     __tablename__ = "refresh_tokens"
 
-    token: Mapped[str] = mapped_column(String(255), primary_key=True, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+        String(36),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     issued_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+    # When the login session ends; carried unchanged from token to token.
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
+    )
+    # When this token was replaced by its successor; None while it's current.
+    rotated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
     user: Mapped["User"] = relationship("User", back_populates="refresh_tokens")
 
     def __repr__(self):
-        return f"<RefreshToken(token={self.token}, user_id={self.user_id})>"
+        return f"<RefreshToken(user_id={self.user_id}, rotated_at={self.rotated_at})>"
