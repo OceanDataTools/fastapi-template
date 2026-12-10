@@ -35,10 +35,7 @@ from sqlalchemy.orm import selectinload
 from app.db.auth import revoke_refresh_token
 from app.db.users import create_user, get_user_by_email, get_user_by_username
 from app.models import User
-from app.utils import get_password_hash
-
-# Same minimum as the API's password reset and change endpoints.
-MIN_PASSWORD_LENGTH = 8
+from app.utils import get_password_hash, password_problem
 
 
 class CommandError(Exception):
@@ -58,10 +55,9 @@ def read_password(from_stdin: bool) -> str:
         password = getpass.getpass("New password: ")
         if getpass.getpass("Repeat new password: ") != password:
             raise CommandError("Passwords don't match")
-    if len(password) < MIN_PASSWORD_LENGTH:
-        raise CommandError(
-            f"Password must be at least {MIN_PASSWORD_LENGTH} characters"
-        )
+    problem = password_problem(password)
+    if problem:
+        raise CommandError(problem)
     return password
 
 
