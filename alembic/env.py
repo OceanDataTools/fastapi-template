@@ -19,7 +19,10 @@ import app.models
 
 # Alembic Config
 config = context.config
-fileConfig(config.config_file_name)
+# Don't disable loggers that already exist: when migrations run in-process
+# (e.g. the Postgres test setup), the default would silence the app's own
+# loggers, such as app.mailer, for the rest of the process.
+fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 DATABASE_URL = settings.database_url
 config.set_main_option("sqlalchemy.url", DATABASE_URL)
