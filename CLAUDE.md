@@ -140,7 +140,7 @@ JWT: access token (15 min) + refresh token in HttpOnly cookie (7 days). API keys
 
 ### Adding New Routes
 
-See `app/api/examples.py` — it demonstrates all auth patterns (no auth, JWT, admin-only JWT, API key, either). Use it as a template:
+See `app/api/examples.py` — it demonstrates all auth patterns (no auth, JWT, admin-only JWT, API key, either). Use it as a template. It is served only when `ENVIRONMENT=Development`, so its routes don't exist in production (404, not in `/docs`, not offered by `/apikeys/routes`):
 
 ```python
 router = APIRouter(prefix="/api/v1/myroutes", tags=["My Feature"])
@@ -172,7 +172,7 @@ Controlled by `DATABASE_URL` in `.env`:
 | `apikeys` | JWT | CRUD for API keys and permissions |
 | `profile` | JWT | Current user profile; the password changes only through `POST /profile/change-password`, which checks the current one |
 | `users` | JWT, or public + rate limited while self-registration is on | Username/email availability checks |
-| `examples` | Various | Auth pattern reference (not for production) |
+| `examples` | Various | Auth pattern reference; registered only when `ENVIRONMENT=Development` |
 
 ### Optional Auth Features
 
