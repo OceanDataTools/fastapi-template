@@ -101,6 +101,17 @@ def upgrade() -> None:
     conn.execute(roles_table.insert().values(id=uuid4(), name='admin'))
     conn.execute(roles_table.insert().values(id=uuid4(), name='user'))
 
+    # Create the admin only when a password is configured; never fall back to
+    # a known default. Without one, the operator creates the account with the
+    # command-line tool (app/scripts/users.py).
+    if not settings.default_admin_password:
+        print(
+            "DEFAULT_ADMIN_PASSWORD is not set, so no admin account was created. "
+            "Create one with: python -m app.scripts.users create <username> "
+            "--email <email> --role admin"
+        )
+        return
+
     # Hash admin password
     hashed_password = bcrypt.hashpw(
         settings.default_admin_password.encode(), bcrypt.gensalt()
