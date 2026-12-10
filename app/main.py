@@ -49,10 +49,14 @@ INCLUDED_ROUTERS = [
     # Login/refresh/logout always; registration and password reset only when
     # enabled (ALLOW_SELF_REGISTER, ALLOW_PASSWORD_RESET + an email transport).
     *auth.enabled_routers(),
-    examples.router,
     profile.router,
     users.router,
 ]
+
+# The auth-pattern examples are a reference for developers, not an API to
+# deploy: serve them only in Development.
+if settings.environment == "Development":
+    INCLUDED_ROUTERS.append(examples.router)
 
 for _router in INCLUDED_ROUTERS:
     app.include_router(_router)
