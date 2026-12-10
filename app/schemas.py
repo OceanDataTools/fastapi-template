@@ -28,7 +28,7 @@ class RoleSchema(BaseModel):
 class ProfileSchema(BaseModel):
     id: UUID4
     username: str
-    full_name: str
+    full_name: Optional[str]  # optional at registration and in the CLI
     email: EmailStr
     roles: List[RoleSchema]  # keep full Role objects internally
 

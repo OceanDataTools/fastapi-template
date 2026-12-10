@@ -116,7 +116,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
-from app.auth import create_access_jwt, create_refresh_jwt
+from app.auth import create_access_jwt
 from app.deps import get_async_session
 from app.main import app
 from app.models import Base, Role
@@ -299,12 +299,6 @@ async def client_with(monkeypatch):
 def access_token():
     """Valid access JWT for the seeded admin user."""
     return create_access_jwt({"sub": "admin", "roles": ["admin"]})
-
-
-@pytest.fixture
-def refresh_token():
-    """Refresh JWT for the seeded admin user (type='refresh')."""
-    return create_refresh_jwt({"sub": "admin", "roles": ["admin"]})
 
 
 @pytest.fixture

@@ -18,7 +18,11 @@ class Settings(BaseSettings):
     origins: List = ["http://localhost:5173"]
     secret_key: str
     access_token_expire_minutes: int = 15
-    refresh_token_expire_days: int = 7
+    refresh_token_expire_days: int = 7  # how long a login session lasts
+    # A refresh token presented again within this many seconds of being
+    # rotated (e.g. two tabs refreshing at once) gets the same successor;
+    # after that, reuse revokes all of the user's sessions. See app/db/auth.py.
+    refresh_reuse_grace_seconds: int = 30
     # "Development" enables uvicorn --reload and non-secure cookies; default to
     # the safe choice when nothing is configured (e.g. a bare container).
     environment: str = "Production"
