@@ -3,7 +3,8 @@
 # pyproject.toml: the minimums are the versions CI tests, and the caps match
 # Poetry's caret ranges so a deployment can't install a newer major (or, for
 # 0.x packages, a newer minor) than CI has tested.
-fastapi[all]>=0.166.0,<0.167
+fastapi>=0.166.0,<0.167
+email-validator>=2.3.0,<3
 uvicorn[standard]>=0.56.0,<0.57
 asyncpg>=0.32.0,<0.33
 psycopg>=3.3.10,<4
