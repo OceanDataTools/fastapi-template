@@ -279,12 +279,14 @@ def test_reset_with_transport_never_logs_token(
 
 @pytest.mark.asyncio
 async def test_forgot_password_delivers_email_over_smtp(
-    email_settings, fake_smtp, client
+    email_settings, fake_smtp, client_with
 ):
     email_settings.setattr(settings, "smtp_host", "mailpit")
     email_settings.setattr(settings, "smtp_port", 1025)
     email_settings.setattr(settings, "smtp_starttls", False)
     email_settings.setattr(settings, "email_from", "noreply@example.org")
+    # The reset routes exist only when email is configured, so build the app now.
+    client = await client_with()
 
     resp = await client.post(
         "/api/v1/auth/forgot-password", json={"email": "admin@test.example"}

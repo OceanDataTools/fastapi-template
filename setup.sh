@@ -62,6 +62,14 @@ FRONTEND_URL=http://localhost:5173
 ENVIRONMENT=Development
 
 ###############################################################################
+# Optional auth features (routes that are off don't exist)
+###############################################################################
+# Self-registration (POST /api/v1/auth/register); off by default
+ALLOW_SELF_REGISTER=false
+# Password reset by email; also needs an email transport (below)
+ALLOW_PASSWORD_RESET=true
+
+###############################################################################
 # Email Settings (password reset)
 #
 # SMTP is used when SMTP_HOST is set, otherwise SendGrid when SENDGRID_API_KEY

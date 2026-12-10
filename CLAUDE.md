@@ -138,11 +138,24 @@ Controlled by `DATABASE_URL` in `.env`:
 
 | Router | Auth | Purpose |
 |--------|------|---------|
-| `auth` | None/Optional | JWT login, refresh, password reset |
+| `auth` | None/Optional | JWT login, refresh, logout, `GET /auth/features`; registration and password reset only when enabled (see below) |
 | `apikeys` | JWT | CRUD for API keys and permissions |
 | `profile` | JWT | Current user profile and password |
-| `users` | None | Username/email availability checks |
+| `users` | JWT, or public + rate limited while self-registration is on | Username/email availability checks |
 | `examples` | Various | Auth pattern reference (not for production) |
+
+### Optional Auth Features
+
+Registration and password reset are switched on and off by settings that are read once at startup. A feature that is off has **no route at all**: it returns 404 and is left out of `/docs`. Enforce new switches the same way, in the backend, rather than only hiding things in the frontend.
+
+| Setting | Default | Routes |
+|---|---|---|
+| `ALLOW_SELF_REGISTER` | `false` | `POST /auth/register`. While on, `GET /users/available` is also public, limited to `AVAILABILITY_RATE_LIMIT_PER_MINUTE` (30) per client; while off it requires a login. |
+| `ALLOW_PASSWORD_RESET` | `true` | `POST /auth/forgot-password`, `POST /auth/reset-password`, only when an email transport is also configured (`email_configured()`). |
+
+`GET /api/v1/auth/features` (public) reports what's on, e.g. `{"self_register": false, "password_reset": false}`, so the frontend can hide links and pages without its own build-time switches. It returns booleans only, never setting values.
+
+`auth.enabled_routers()` decides which auth routers `app/main.py` registers. In tests, use the `client_with(**settings)` fixture to get a client on an app rebuilt with different settings.
 
 ### Environment Variables
 
@@ -155,6 +168,8 @@ ACCESS_TOKEN_EXPIRE_MINUTES=15
 REFRESH_TOKEN_EXPIRE_DAYS=7
 ENVIRONMENT=Development
 FRONTEND_URL=http://localhost:5173
+ALLOW_SELF_REGISTER=false  # POST /auth/register; off by default
+ALLOW_PASSWORD_RESET=true  # also needs an email transport below
 EMAIL_FROM=                # Optional; sender address (falls back to SENDGRID_FROM_EMAIL)
 SMTP_HOST=                 # Optional; turns on SMTP (takes precedence over SendGrid)
 SMTP_PORT=587

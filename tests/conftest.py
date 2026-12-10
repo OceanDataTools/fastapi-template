@@ -260,6 +260,41 @@ async def client():
     app.dependency_overrides.clear()
 
 
+@pytest_asyncio.fixture
+async def client_with(monkeypatch):
+    """Factory for clients on an app rebuilt with different settings.
+
+    Which routes exist (e.g. registration, password reset) is decided when the
+    app is built, so changing those settings needs a fresh app::
+
+        client = await client_with(allow_self_register=True)
+
+    Settings are restored and app.main is rebuilt afterwards.
+    """
+    import importlib
+
+    import app.main as main_module
+    from app.config import settings
+
+    clients = []
+
+    async def make(**overrides):
+        for name, value in overrides.items():
+            monkeypatch.setattr(settings, name, value)
+        built = importlib.reload(main_module).app
+        built.dependency_overrides[get_async_session] = _override_get_session
+        c = AsyncClient(transport=ASGITransport(app=built), base_url="http://test")
+        clients.append(c)
+        return c
+
+    yield make
+
+    for c in clients:
+        await c.aclose()
+    monkeypatch.undo()
+    importlib.reload(main_module)
+
+
 @pytest.fixture
 def access_token():
     """Valid access JWT for the seeded admin user."""
