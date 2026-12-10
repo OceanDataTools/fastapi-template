@@ -118,7 +118,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
-from app.auth import create_access_jwt, create_refresh_jwt
+from app.auth import create_access_jwt
 from app.deps import get_async_server_api, get_async_session
 from app.main import app
 from app.models import Base, Role
@@ -298,6 +298,7 @@ async def client_with(monkeypatch):
             monkeypatch.setattr(settings, name, value)
         built = importlib.reload(main_module).app
         built.dependency_overrides[get_async_session] = _override_get_session
+        built.dependency_overrides[get_async_server_api] = lambda: _AsyncServerAPIMock()
         c = AsyncClient(transport=ASGITransport(app=built), base_url="http://test")
         clients.append(c)
         return c

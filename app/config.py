@@ -80,6 +80,10 @@ class Settings(BaseSettings):
     cached_data_server_host: str = "localhost"
     cached_data_server_port: int = 8766
 
+    # Read only by the initial migration, to create the first admin account.
+    # There is deliberately no default password: without DEFAULT_ADMIN_PASSWORD
+    # the migration skips the admin, which is then created with
+    # `python -m app.scripts.users create <name> --email <email> --role admin`.
     default_admin_username: Optional[str] = "admin"
     default_admin_password: Optional[str] = None
     default_admin_fullname: Optional[str] = "Administrator"

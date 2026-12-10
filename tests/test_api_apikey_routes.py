@@ -38,7 +38,8 @@ async def test_list_routes_requires_auth(client):
     assert resp.status_code == 401
 
 
-# The examples router is registered only in Development (#69).
+# On main/dev the examples router is registered only in Development (#69); the
+# openrvdas branches never register it.
 
 
 @pytest.mark.asyncio
@@ -52,7 +53,7 @@ async def test_production_app_has_no_example_routes(client_with, auth_headers):
 
 
 @pytest.mark.asyncio
-async def test_development_app_serves_example_routes(client_with, auth_headers):
+async def test_development_app_has_no_example_routes_either(client_with, auth_headers):
     client = await client_with(environment="Development")
     resp = await client.get("/api/v1/examples/jwt_auth", headers=auth_headers)
-    assert resp.status_code == 200
+    assert resp.status_code == 404

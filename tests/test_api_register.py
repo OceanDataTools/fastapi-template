@@ -3,10 +3,17 @@
 import secrets
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
 
 from app.auth import jwt_required
 from app.db.users import get_user_by_username
+
+
+@pytest_asyncio.fixture
+async def client(client_with):
+    """Registration is off by default (#61); these tests need it on."""
+    return await client_with(allow_self_register=True)
 
 
 async def _register_and_login(client):

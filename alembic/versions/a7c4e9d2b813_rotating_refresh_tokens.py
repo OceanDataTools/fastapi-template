@@ -5,8 +5,11 @@ Refresh tokens become random strings stored only as their SHA-256
 Existing rows hold whole JWTs, which can't be converted, so they are
 dropped: everyone signs in again once after this upgrade.
 
+On the openrvdas branches this follows d2e3f4a5b6c7; on main/dev it follows
+6e53aa40f2e0, which exists only there.
+
 Revision ID: a7c4e9d2b813
-Revises: 6e53aa40f2e0
+Revises: d2e3f4a5b6c7
 Create Date: 2026-12-10 12:00:00.000000
 
 """
@@ -16,7 +19,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision = 'a7c4e9d2b813'
-down_revision = '6e53aa40f2e0'
+down_revision = 'd2e3f4a5b6c7'
 branch_labels = None
 depends_on = None
 

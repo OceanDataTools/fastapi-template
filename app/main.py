@@ -99,8 +99,9 @@ app.add_middleware(
 # so router.routes already carries the complete paths.
 INCLUDED_ROUTERS = [
     apikeys.router,
-    auth.router,
-    # examples.router,
+    # Login/refresh/logout always; registration and password reset only when
+    # enabled (ALLOW_SELF_REGISTER, ALLOW_PASSWORD_RESET + an email transport).
+    *auth.enabled_routers(),
     profile.router,
     users.router,
     # OpenRVDAS routes
@@ -114,6 +115,9 @@ INCLUDED_ROUTERS = [
     updates.router,
     test_connection.router,
 ]
+
+# The template's auth-pattern examples (app/api/examples.py) are never served
+# on the openrvdas branches, not even in Development.
 
 for _router in INCLUDED_ROUTERS:
     app.include_router(_router)
