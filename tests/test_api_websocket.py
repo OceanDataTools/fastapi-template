@@ -5,6 +5,10 @@ must be rejected with WS_1008_POLICY_VIOLATION).
 Uses starlette's synchronous TestClient because httpx does not support WebSocket.
 """
 
+import secrets
+from datetime import datetime, timedelta, timezone
+
+import jwt
 import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -12,6 +16,27 @@ from starlette.websockets import WebSocketDisconnect
 from app.main import app
 from tests.conftest import _override_get_session
 from app.deps import get_async_session
+
+
+@pytest.fixture(params=["refresh-typed JWT", "opaque refresh token"])
+def refresh_token(request):
+    """Something that must never open a WebSocket in place of an access token.
+
+    Since fastapi-template v2.0.0 (#68) real refresh tokens are random strings,
+    not JWTs. A JWT signed with SECRET_KEY but typed "refresh" must still be
+    refused (Bug #6), and so must a refresh token of the current kind.
+    """
+    if request.param == "opaque refresh token":
+        return secrets.token_urlsafe(32)
+    from app.config import settings
+
+    claims = {
+        "sub": "admin",
+        "roles": ["admin"],
+        "type": "refresh",
+        "exp": datetime.now(timezone.utc) + timedelta(days=1),
+    }
+    return jwt.encode(claims, settings.secret_key, algorithm="HS256")
 
 
 def _make_sync_client():
