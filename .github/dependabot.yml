@@ -1,0 +1,26 @@
+version: 2
+updates:
+  # Dependabot updates pyproject.toml and poetry.lock. requirements.txt mirrors
+  # pyproject.toml by hand (see the comment at its top): update it in the same
+  # PR.
+  - package-ecosystem: pip
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      # Contributor-only tools: one PR for all of them.
+      dev-tools:
+        dependency-type: development
+        update-types: ["minor", "patch"]
+    ignore:
+      # bcrypt 5 rejects passwords over 72 bytes. Remove once #71 lands.
+      - dependency-name: "bcrypt"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
