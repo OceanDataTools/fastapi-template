@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     # "Development" enables uvicorn --reload and non-secure cookies; default to
     # the safe choice when nothing is configured (e.g. a bare container).
     environment: str = "Production"
+    # /docs, /redoc and /openapi.json. Unset: served only in Development, so a
+    # deployment doesn't publish its API description without authentication.
+    expose_api_docs: Optional[bool] = None
 
     frontend_url: str = "http://localhost:5173"
 
@@ -78,6 +81,18 @@ class Settings(BaseSettings):
     default_admin_password: Optional[str] = None
     default_admin_fullname: Optional[str] = "Administrator"
     default_admin_email: Optional[str] = "odt_project_admin@oceandatatools.org"
+
+    @field_validator("expose_api_docs", mode="before")
+    @classmethod
+    def blank_means_unset(cls, v):
+        # EXPOSE_API_DOCS= (empty) in .env means "use the default".
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @property
+    def api_docs_exposed(self) -> bool:
+        if self.expose_api_docs is None:
+            return self.environment == "Development"
+        return self.expose_api_docs
 
     model_config = {
         "env_file": ENV_FILE,

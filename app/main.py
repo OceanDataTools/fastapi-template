@@ -24,10 +24,17 @@ async def lifespan(_: FastAPI):
     yield
 
 
+# With EXPOSE_API_DOCS off (the default outside Development), /docs, /redoc
+# and /openapi.json are not served (404).
+_docs = settings.api_docs_exposed
+
 app = FastAPI(
     title=project_name,
     version=project_version,
     lifespan=lifespan,
+    docs_url="/docs" if _docs else None,
+    redoc_url="/redoc" if _docs else None,
+    openapi_url="/openapi.json" if _docs else None,
 )
 
 

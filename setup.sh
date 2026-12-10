@@ -66,6 +66,9 @@ FRONTEND_URL=http://localhost:5173
 ###############################################################################
 ENVIRONMENT=Development
 
+# /docs, /redoc and /openapi.json: unset means on in Development, off otherwise
+#EXPOSE_API_DOCS=false
+
 ###############################################################################
 # Optional auth features (routes that are off don't exist)
 ###############################################################################
