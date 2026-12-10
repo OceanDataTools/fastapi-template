@@ -46,7 +46,9 @@ app.add_middleware(
 # sub-routers, so router.routes already carries the complete paths.
 INCLUDED_ROUTERS = [
     apikeys.router,
-    auth.router,
+    # Login/refresh/logout always; registration and password reset only when
+    # enabled (ALLOW_SELF_REGISTER, ALLOW_PASSWORD_RESET + an email transport).
+    *auth.enabled_routers(),
     examples.router,
     profile.router,
     users.router,

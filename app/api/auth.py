@@ -28,14 +28,57 @@ from app.config import settings
 from app.db.auth import create_refresh_token, get_refresh_token, revoke_refresh_token
 from app.db.users import create_user
 from app.deps import get_async_session
+from app.mailer import email_configured
 from app.models import PasswordResetToken, User
 from app.schemas import ForgotPasswordSchema, RegisterUserSchema, ResetPasswordSchema
 from app.utils import cast_uuid, get_password_hash, send_reset_email
 
+# Always registered: login, refresh, logout and the public features endpoint.
 router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
 
+# Registered only when enabled (see enabled_routers()). A feature that is off
+# has no route at all: it returns 404 and doesn't appear in /docs.
+register_router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
+password_reset_router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
 
-@router.post("/register", status_code=201)
+
+def self_register_enabled() -> bool:
+    return settings.allow_self_register
+
+
+def password_reset_enabled() -> bool:
+    """Reset needs both the setting and a way to deliver the reset email."""
+    return settings.allow_password_reset and email_configured()
+
+
+def enabled_routers() -> list[APIRouter]:
+    """The auth routers to register, according to the current settings.
+
+    Called once when the app is built, so changing these settings takes a
+    restart, like any other setting.
+    """
+    routers = [router]
+    if self_register_enabled():
+        routers.append(register_router)
+    if password_reset_enabled():
+        routers.append(password_reset_router)
+    return routers
+
+
+@router.get("/features")
+async def auth_features() -> dict[str, bool]:
+    """Which optional auth features are available, for the login screen.
+
+    Public, and returns booleans only: never setting values such as hosts or
+    sender addresses.
+    """
+    return {
+        "self_register": self_register_enabled(),
+        "password_reset": password_reset_enabled(),
+    }
+
+
+@register_router.post("/register", status_code=201)
 async def register_user(
     user: RegisterUserSchema, session: AsyncSession = Depends(get_async_session)
 ):
@@ -201,7 +244,7 @@ async def logout(
     return {"msg": "Successfully logged out"}
 
 
-@router.post("/forgot-password")
+@password_reset_router.post("/forgot-password")
 async def forgot_password(
     form_data: ForgotPasswordSchema,
     background_tasks: BackgroundTasks,
@@ -230,7 +273,7 @@ async def forgot_password(
     return {"message": "If this email exists, a reset link has been sent."}
 
 
-@router.post("/reset-password")
+@password_reset_router.post("/reset-password")
 async def reset_password(
     data: ResetPasswordSchema, session: AsyncSession = Depends(get_async_session)
 ):

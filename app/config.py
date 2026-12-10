@@ -25,6 +25,18 @@ class Settings(BaseSettings):
 
     frontend_url: str = "http://localhost:5173"
 
+    # Optional auth features. Routes for a feature that is off are not
+    # registered at all. Read once at startup.
+    # Self-registration (POST /api/v1/auth/register) is off unless enabled.
+    allow_self_register: bool = False
+    # Password reset by email also needs an email transport (see below); without
+    # one it is off whatever this says.
+    allow_password_reset: bool = True
+    # Per-client limit on the public GET /api/v1/users/available (only public
+    # when self-registration is on). Behind a reverse proxy, run uvicorn with
+    # --proxy-headers so the client address is the real one.
+    availability_rate_limit_per_minute: int = 30
+
     # Outgoing email (see app/mailer.py). SMTP is used when SMTP_HOST is set,
     # otherwise SendGrid when SENDGRID_API_KEY is set; with neither, no email
     # is sent. EMAIL_FROM falls back to SENDGRID_FROM_EMAIL.
