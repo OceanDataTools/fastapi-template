@@ -33,6 +33,27 @@ docker run -e DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/db -e SECRET
 
 `entrypoint.sh` runs `app/scripts/wait_for_db.py` (retries `SELECT 1` with backoff, creates the target Postgres DB if missing, skipped for SQLite), then `alembic upgrade head`, then uvicorn (`--reload` when `ENVIRONMENT=Development`). Optional runtime vars: `DB_WAIT_TIMEOUT` (seconds, default 60) and `RUN_MIGRATIONS=false` (to run migrations as a separate job/init container).
 
+## User Accounts from the Command Line
+
+`app/scripts/users.py` manages accounts on the server, without the web UI or email. It's the supported way to recover a lost password:
+
+```bash
+poetry run python -m app.scripts.users list
+poetry run python -m app.scripts.users reset-password <username>
+poetry run python -m app.scripts.users create <username> --email <email> [--role admin] [--full-name "..."]
+poetry run python -m app.scripts.users disable <username>    # and: enable
+# Docker:
+docker compose exec <backend service> python -m app.scripts.users reset-password <username>
+```
+
+- Passwords are asked for twice without echoing; scripts pass one on stdin with `--password-stdin`. Never add an option that takes a password as an argument (it would show in `ps` and shell history).
+- `reset-password` and `disable` revoke the user's refresh tokens, signing them out everywhere; an access token already issued lasts until it expires.
+- Exits 1 on errors (unknown user, mismatched passwords, a password under 8 characters or over 72 bytes, duplicate username/email, unknown role).
+
+### First admin account
+
+The initial migration creates the first admin from `DEFAULT_ADMIN_*` only when `DEFAULT_ADMIN_PASSWORD` is set. There is no default password: without one, the migration creates the roles but no admin, and you run `python -m app.scripts.users create <name> --email <email> --role admin`. `setup.sh` generates a random `DEFAULT_ADMIN_PASSWORD` and prints it once.
+
 ## Database Migrations
 
 ```bash
@@ -72,6 +93,15 @@ Pre-commit hooks run black, isort, flake8, and mypy automatically on commit.
 
 **Python version:** Keep `target-version` in `[tool.black]` (and the `python = "^X.Y"` constraint in `[tool.poetry.dependencies]`) in sync with the minimum Python version that OpenRVDAS ships on production. Don't bump these to match a dev machine's Python version.
 
+## Dependencies
+
+`pyproject.toml` and `poetry.lock` are what CI and the Docker image install. `requirements.txt` is for installs without Poetry (the OpenRVDAS installer uses it), so it must match `[tool.poetry.dependencies]` by hand:
+
+- Its minimum for each package is the version in `poetry.lock`, which is what CI tested.
+- Its cap matches Poetry's caret range: below the next major, or for `0.x` packages below the next minor.
+
+Change both files in the same PR, including the PRs Dependabot opens (`.github/dependabot.yml`), which only update `pyproject.toml` and `poetry.lock`.
+
 ## Architecture
 
 ### Request Flow
@@ -91,7 +121,8 @@ HTTP Request → FastAPI Route (app/api/*.py)
 - **`app/config.py`** — `Settings` via pydantic-settings, loaded from `.env`.
 - **`app/models.py`** — SQLAlchemy ORM models: `User`, `Role` (M2M via `user_roles`), `APIKey`, `APIKeyPermission`, `PasswordResetToken`, `RefreshToken`. All share the same `Base`.
 - **`app/schemas.py`** — Pydantic v2 schemas for all models.
-- **`app/utils.py`** — Password hashing (bcrypt), API key hashing (SHA-256), SendGrid email helper.
+- **`app/utils.py`** — Password hashing (bcrypt), API key hashing (SHA-256), password reset email. `password_problem()` is the one password rule (8 characters to 72 bytes of UTF-8, bcrypt's limit; bcrypt 5 raises above it): the API schemas use it through `schemas.NewPassword`, and so does the command-line tool. Any new place that sets a password must use it too.
+- **`app/mailer.py`** — Outgoing email: `send_email()` over SMTP or SendGrid, chosen by configuration (`email_transport()`, `email_configured()`). Never log message bodies; reset emails contain live tokens.
 - **`app/db/session.py`** — Async SQLAlchemy engine + `AsyncSessionLocal`. `init_db()` calls `create_all` on startup.
 - **`app/db/`** — Plain async CRUD functions (no base class); one file per domain (`users.py`, `apikeys.py`, `auth.py`).
 
@@ -105,11 +136,18 @@ Three dependency factories in `app/auth.py`:
 | `apikey_required(route, method)` | `X-API-Key: <key>` | Key active + per-route permission |
 | `apikey_or_jwt_required(route, method, required_roles)` | Either | Rejects if both provided |
 
-JWT: access token (15 min) + refresh token in HttpOnly cookie (7 days). API keys are SHA-256 hashed at creation; the raw key is revealed only once (`APIKeyRevealSchema`).
+JWT: an access token (15 min) in the JSON body, and a refresh token only in an HttpOnly cookie, never in a response body. API keys are SHA-256 hashed at creation; the raw key is revealed only once (`APIKeyRevealSchema`).
+
+**Login sessions and refresh tokens** (`app/db/auth.py`):
+- A refresh token is a random string, not a JWT. The `refresh_tokens` table stores only its SHA-256 (`token_hash`).
+- Each login starts a separate session that ends `REFRESH_TOKEN_EXPIRE_DAYS` after login. Refreshing doesn't extend it, and other devices stay signed in.
+- `POST /auth/refresh` reads the user and their roles from the database, so role changes and disabling take effect at the next refresh. A disabled or deleted user gets 401, and their tokens are revoked.
+- Every refresh **rotates** the token. The successor is an HMAC of the old token keyed by `SECRET_KEY`, and the old row is kept with `rotated_at` set until the session expires.
+- Presenting a rotated token again within `REFRESH_REUSE_GRACE_SECONDS` (30) returns the same successor, for example when two tabs refresh at once. Presenting it **after** that window is treated as theft: every refresh token of that user is revoked.
 
 ### Adding New Routes
 
-See `app/api/examples.py` — it demonstrates all auth patterns (no auth, JWT, admin-only JWT, API key, either). Use it as a template:
+See `app/api/examples.py` — it demonstrates all auth patterns (no auth, JWT, admin-only JWT, API key, either). Use it as a template. It is served only when `ENVIRONMENT=Development`, so its routes don't exist in production (404, not in `/docs`, not offered by `/apikeys/routes`):
 
 ```python
 router = APIRouter(prefix="/api/v1/myroutes", tags=["My Feature"])
@@ -137,11 +175,24 @@ Controlled by `DATABASE_URL` in `.env`:
 
 | Router | Auth | Purpose |
 |--------|------|---------|
-| `auth` | None/Optional | JWT login, refresh, password reset |
+| `auth` | None/Optional | JWT login, refresh, logout, `GET /auth/features`; registration and password reset only when enabled (see below) |
 | `apikeys` | JWT | CRUD for API keys and permissions |
-| `profile` | JWT | Current user profile and password |
-| `users` | None | Username/email availability checks |
-| `examples` | Various | Auth pattern reference (not for production) |
+| `profile` | JWT | Current user profile; the password changes only through `POST /profile/change-password`, which checks the current one |
+| `users` | JWT, or public + rate limited while self-registration is on | Username/email availability checks |
+| `examples` | Various | Auth pattern reference; registered only when `ENVIRONMENT=Development` |
+
+### Optional Auth Features
+
+Registration and password reset are switched on and off by settings that are read once at startup. A feature that is off has **no route at all**: it returns 404 and is left out of `/docs`. Enforce new switches the same way, in the backend, rather than only hiding things in the frontend.
+
+| Setting | Default | Routes |
+|---|---|---|
+| `ALLOW_SELF_REGISTER` | `false` | `POST /auth/register`. While on, `GET /users/available` is also public, limited to `AVAILABILITY_RATE_LIMIT_PER_MINUTE` (30) per client; while off it requires a login. |
+| `ALLOW_PASSWORD_RESET` | `true` | `POST /auth/forgot-password`, `POST /auth/reset-password`, only when an email transport is also configured (`email_configured()`). |
+
+`GET /api/v1/auth/features` (public) reports what's on, e.g. `{"self_register": false, "password_reset": false}`, so the frontend can hide links and pages without its own build-time switches. It returns booleans only, never setting values.
+
+`auth.enabled_routers()` decides which auth routers `app/main.py` registers. In tests, use the `client_with(**settings)` fixture to get a client on an app rebuilt with different settings.
 
 ### Environment Variables
 
@@ -151,16 +202,29 @@ Key `.env` variables (generated by `setup.sh`):
 DATABASE_URL=sqlite+aiosqlite:///./db.sqlite3
 SECRET_KEY=<auto-generated>
 ACCESS_TOKEN_EXPIRE_MINUTES=15
-REFRESH_TOKEN_EXPIRE_DAYS=7
+REFRESH_TOKEN_EXPIRE_DAYS=7  # login session length; refreshing doesn't extend it
+REFRESH_REUSE_GRACE_SECONDS=30  # Optional; see "Login sessions and refresh tokens"
 ENVIRONMENT=Development
+EXPOSE_API_DOCS=           # Optional; /docs, /redoc, /openapi.json. Unset: on only in Development
 FRONTEND_URL=http://localhost:5173
-SENDGRID_API_KEY=          # Optional
+ALLOW_SELF_REGISTER=false  # POST /auth/register; off by default
+ALLOW_PASSWORD_RESET=true  # also needs an email transport below
+EMAIL_FROM=                # Optional; sender address (falls back to SENDGRID_FROM_EMAIL)
+SMTP_HOST=                 # Optional; turns on SMTP (takes precedence over SendGrid)
+SMTP_PORT=587
+SMTP_USERNAME=             # Login only when both username and password are set
+SMTP_PASSWORD=
+SMTP_STARTTLS=true         # STARTTLS (port 587)
+SMTP_SSL=false             # Implicit TLS (port 465); overrides SMTP_STARTTLS
+SENDGRID_API_KEY=          # Optional; used when SMTP_HOST is unset
 SENDGRID_FROM_EMAIL=       # Optional
 DEFAULT_ADMIN_USERNAME=admin
-DEFAULT_ADMIN_PASSWORD=admin
+DEFAULT_ADMIN_PASSWORD=<random, from setup.sh>   # no default; without it no admin is created
 ```
 
-API docs available at `http://localhost:8000/docs` when running.
+With no transport configured, no email is sent; the password reset link is logged only when `ENVIRONMENT=Development`. For local testing, `./start.sh` in Development starts a Mailpit container (`development-only` profile; web UI at `http://localhost:8025`); point the backend at it with `SMTP_HOST=mailpit SMTP_PORT=1025 SMTP_STARTTLS=false`.
+
+API docs are at `http://localhost:8000/docs` (and `/redoc`, `/openapi.json`) when `ENVIRONMENT=Development`. Elsewhere all three return 404 unless `EXPOSE_API_DOCS=true`; `EXPOSE_API_DOCS=false` turns them off in Development too. The setting is read once, when the app is built.
 
 ## Branching & PR Workflow
 

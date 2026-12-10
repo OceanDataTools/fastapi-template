@@ -24,10 +24,17 @@ async def lifespan(_: FastAPI):
     yield
 
 
+# With EXPOSE_API_DOCS off (the default outside Development), /docs, /redoc
+# and /openapi.json are not served (404).
+_docs = settings.api_docs_exposed
+
 app = FastAPI(
     title=project_name,
     version=project_version,
     lifespan=lifespan,
+    docs_url="/docs" if _docs else None,
+    redoc_url="/redoc" if _docs else None,
+    openapi_url="/openapi.json" if _docs else None,
 )
 
 
@@ -46,11 +53,17 @@ app.add_middleware(
 # sub-routers, so router.routes already carries the complete paths.
 INCLUDED_ROUTERS = [
     apikeys.router,
-    auth.router,
-    examples.router,
+    # Login/refresh/logout always; registration and password reset only when
+    # enabled (ALLOW_SELF_REGISTER, ALLOW_PASSWORD_RESET + an email transport).
+    *auth.enabled_routers(),
     profile.router,
     users.router,
 ]
+
+# The auth-pattern examples are a reference for developers, not an API to
+# deploy: serve them only in Development.
+if settings.environment == "Development":
+    INCLUDED_ROUTERS.append(examples.router)
 
 for _router in INCLUDED_ROUTERS:
     app.include_router(_router)

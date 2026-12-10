@@ -12,6 +12,8 @@ if [ ! -f ".env" ]; then
   echo "Creating default .env file..."
 
   SECRET_KEY=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
+  # A random first admin password; there is no built-in default.
+  ADMIN_PASSWORD=$(python3 -c "import secrets; print(secrets.token_urlsafe(12))")
 
   cat > .env <<EOF
 ###############################################################################
@@ -42,9 +44,12 @@ DATABASE_URL=sqlite+aiosqlite:///./db.sqlite3
 
 ###############################################################################
 # Default admin account - DELETE AFTER DB INITIALIZATION
+# Read only by the first migration. Without DEFAULT_ADMIN_PASSWORD no admin is
+# created; use `python -m app.scripts.users create ... --role admin` instead.
+# Reset a lost password with `python -m app.scripts.users reset-password <user>`.
 ###############################################################################
 DEFAULT_ADMIN_USERNAME=admin
-DEFAULT_ADMIN_PASSWORD=admin
+DEFAULT_ADMIN_PASSWORD=$ADMIN_PASSWORD
 DEFAULT_ADMIN_FULLNAME=Administrator
 DEFAULT_ADMIN_EMAIL=odt_project_admin@oceandatatool.org
 
@@ -61,13 +66,46 @@ FRONTEND_URL=http://localhost:5173
 ###############################################################################
 ENVIRONMENT=Development
 
+# /docs, /redoc and /openapi.json: unset means on in Development, off otherwise
+#EXPOSE_API_DOCS=false
+
 ###############################################################################
-# Email Settings
+# Optional auth features (routes that are off don't exist)
 ###############################################################################
+# Self-registration (POST /api/v1/auth/register); off by default
+ALLOW_SELF_REGISTER=false
+# Password reset by email; also needs an email transport (below)
+ALLOW_PASSWORD_RESET=true
+
+###############################################################################
+# Email Settings (password reset)
+#
+# SMTP is used when SMTP_HOST is set, otherwise SendGrid when SENDGRID_API_KEY
+# is set. With neither, no email is sent. EMAIL_FROM is the sender address for
+# either (falls back to SENDGRID_FROM_EMAIL).
+###############################################################################
+#EMAIL_FROM=noreply@oceandatatools.org
+
+# --- SMTP (any provider or mail relay) ---
+#SMTP_HOST=smtp.example.org
+#SMTP_PORT=587
+#SMTP_USERNAME=
+#SMTP_PASSWORD=
+#SMTP_STARTTLS=true   # STARTTLS on port 587
+#SMTP_SSL=false       # implicit TLS on port 465 (overrides SMTP_STARTTLS)
+
+# --- Local testing with Mailpit (docker-compose development-only profile,
+#     web UI at http://localhost:8025); use SMTP_HOST=localhost outside Docker ---
+#SMTP_HOST=mailpit
+#SMTP_PORT=1025
+#SMTP_STARTTLS=false
+
+# --- SendGrid ---
 #SENDGRID_API_KEY=SG.xxxxxxx
 #SENDGRID_FROM_EMAIL=noreply@oceandatatools.org
 EOF
   echo ".env created."
+  echo "Initial admin login (created on first migration): admin / ${ADMIN_PASSWORD}"
 else
   echo ".env already exists, skipping."
 fi

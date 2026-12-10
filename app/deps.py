@@ -37,7 +37,7 @@ async def get_current_user(
     if user is None:
         raise credentials_exception
     if user.disabled:
-        raise HTTPException(status_code=400, detail="Inactive user")
+        raise HTTPException(status_code=403, detail="User is disabled")
     return user
 
 

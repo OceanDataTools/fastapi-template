@@ -1,8 +1,6 @@
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional
 
-import jwt
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -13,29 +11,72 @@ from fastapi import (
     status,
 )
 from fastapi.security import OAuth2PasswordRequestForm
-from jwt.exceptions import ExpiredSignatureError
-from jwt.exceptions import PyJWTError as JWTError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
-from app.auth import (
-    TokenWithRefresh,
-    authenticate_user,
-    create_access_jwt,
-    create_refresh_jwt,
-)
+from app.auth import Token, authenticate_user, create_access_jwt
 from app.config import settings
-from app.db.auth import create_refresh_token, get_refresh_token, revoke_refresh_token
+from app.db.auth import (
+    create_refresh_token,
+    delete_expired_refresh_tokens,
+    new_refresh_token,
+    revoke_refresh_token,
+    rotate_refresh_token,
+)
 from app.db.users import create_user
 from app.deps import get_async_session
+from app.mailer import email_configured
 from app.models import PasswordResetToken, User
 from app.schemas import ForgotPasswordSchema, RegisterUserSchema, ResetPasswordSchema
 from app.utils import cast_uuid, get_password_hash, send_reset_email
 
+# Always registered: login, refresh, logout and the public features endpoint.
 router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
 
+# Registered only when enabled (see enabled_routers()). A feature that is off
+# has no route at all: it returns 404 and doesn't appear in /docs.
+register_router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
+password_reset_router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
 
-@router.post("/register", status_code=201)
+
+def self_register_enabled() -> bool:
+    return settings.allow_self_register
+
+
+def password_reset_enabled() -> bool:
+    """Reset needs both the setting and a way to deliver the reset email."""
+    return settings.allow_password_reset and email_configured()
+
+
+def enabled_routers() -> list[APIRouter]:
+    """The auth routers to register, according to the current settings.
+
+    Called once when the app is built, so changing these settings takes a
+    restart, like any other setting.
+    """
+    routers = [router]
+    if self_register_enabled():
+        routers.append(register_router)
+    if password_reset_enabled():
+        routers.append(password_reset_router)
+    return routers
+
+
+@router.get("/features")
+async def auth_features() -> dict[str, bool]:
+    """Which optional auth features are available, for the login screen.
+
+    Public, and returns booleans only: never setting values such as hosts or
+    sender addresses.
+    """
+    return {
+        "self_register": self_register_enabled(),
+        "password_reset": password_reset_enabled(),
+    }
+
+
+@register_router.post("/register", status_code=201)
 async def register_user(
     user: RegisterUserSchema, session: AsyncSession = Depends(get_async_session)
 ):
@@ -63,7 +104,43 @@ async def register_user(
     }
 
 
-@router.post("/token", response_model=TokenWithRefresh)
+def _set_refresh_cookie(response: Response, token: str, expires_at: datetime) -> None:
+    """Send the refresh token as an HttpOnly cookie, never in the body."""
+    max_age = max(0, int((expires_at - datetime.now(timezone.utc)).total_seconds()))
+    response.set_cookie(
+        key="refresh_token",
+        value=token,
+        httponly=True,
+        max_age=max_age,
+        samesite="strict",
+        secure=(settings.environment == "Production"),
+        path="/",
+    )
+
+
+def _refused(detail: str) -> HTTPException:
+    """A 401 that also clears the refresh cookie.
+
+    Headers set on the endpoint's Response are dropped when an exception is
+    raised, so the Set-Cookie travels on the exception itself.
+    """
+    clear = Response()
+    clear.delete_cookie("refresh_token", path="/")
+    return HTTPException(
+        status_code=401,
+        detail=detail,
+        headers={"set-cookie": clear.headers["set-cookie"]},
+    )
+
+
+def _access_token_for(user: User) -> str:
+    return create_access_jwt(
+        data={"sub": user.username, "roles": [role.name for role in user.roles]},
+        expires_delta=timedelta(minutes=settings.access_token_expire_minutes),
+    )
+
+
+@router.post("/token", response_model=Token)
 async def login_for_access_token(
     response: Response,
     form_data: OAuth2PasswordRequestForm = Depends(),
@@ -76,113 +153,52 @@ async def login_for_access_token(
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    access_token_expires = timedelta(minutes=settings.access_token_expire_minutes)
-    refresh_token_expires = timedelta(days=settings.refresh_token_expire_days)
 
-    # Convert roles to list of strings
-    role_names = [role.name for role in user.roles]
-
-    access_token = create_access_jwt(
-        data={"sub": user.username, "roles": role_names},
-        expires_delta=access_token_expires,
+    # Each login starts a session of its own; other devices stay signed in.
+    await delete_expired_refresh_tokens(session, user.id)
+    refresh_token = new_refresh_token()
+    expires_at = datetime.now(timezone.utc) + timedelta(
+        days=settings.refresh_token_expire_days
     )
-    refresh_token = create_refresh_jwt(
-        data={"sub": user.username, "roles": role_names},
-        expires_delta=refresh_token_expires,
-    )
+    await create_refresh_token(session, refresh_token, user.id, expires_at)
+    _set_refresh_cookie(response, refresh_token, expires_at)
 
-    # Store refresh token in DB
-    await revoke_refresh_token(
-        session, user.id
-    )  # revoke old tokens for user if you want
-    await session.commit()
-    await create_refresh_token(
-        session,
-        refresh_token,
-        user.id,
-        datetime.now(timezone.utc) + refresh_token_expires,
-    )
-
-    # Set refresh token cookie (HttpOnly, secure in prod)
-    response.set_cookie(
-        key="refresh_token",
-        value=refresh_token,
-        httponly=True,
-        max_age=int(refresh_token_expires.total_seconds()),
-        samesite="strict",
-        secure=(settings.environment == "Production"),
-        path="/",
-    )
-
-    return {
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "token_type": "bearer",
-    }
+    return {"access_token": _access_token_for(user), "token_type": "bearer"}
 
 
-@router.post("/refresh", response_model=TokenWithRefresh)
+@router.post("/refresh", response_model=Token)
 async def refresh_access_token(
     request: Request,
     response: Response,
     session: AsyncSession = Depends(get_async_session),
 ):
+    """Exchange the refresh cookie for a new access token and a new cookie.
+
+    The user and their roles are read from the database each time, so role
+    changes and disabled accounts take effect at the next refresh. The
+    session still ends REFRESH_TOKEN_EXPIRE_DAYS after login.
+    """
     refresh_token = request.cookies.get("refresh_token")
     if not refresh_token:
         raise HTTPException(status_code=401, detail="Refresh token missing")
 
-    try:
-        payload = jwt.decode(refresh_token, settings.secret_key, algorithms=["HS256"])
-        username: Optional[str] = payload.get("sub")
-        token_type: Optional[str] = payload.get("type")
-        roles: list[str] = payload.get("roles", [])
+    rotation = await rotate_refresh_token(session, refresh_token)
+    if rotation.error:
+        raise _refused(rotation.error)
 
-        if token_type != "refresh" or username is None or not isinstance(roles, list):
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid token: incorrect type, missing user, or roles",
-            )
-
-    except ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="Refresh token expired")
-    except JWTError as e:
-        raise HTTPException(status_code=401, detail=f"Invalid token: {e}")
-
-    # Check token exists in DB
-    rt = await get_refresh_token(session, refresh_token)
-    if not rt:
-        raise HTTPException(status_code=401, detail="Token revoked or invalid")
-
-    access_token_expires = timedelta(minutes=settings.access_token_expire_minutes)
-    access_token = create_access_jwt(
-        data={"sub": username, "roles": roles},
-        expires_delta=access_token_expires,
+    user = await session.scalar(
+        select(User)
+        .options(selectinload(User.roles))
+        .where(User.id == rotation.user_id)
+        .execution_options(populate_existing=True)
     )
+    if user is None or user.disabled:
+        await revoke_refresh_token(session, user_id=rotation.user_id)
+        raise _refused("User is disabled or no longer exists")
 
-    expires_at = (
-        rt.expires_at
-        if rt.expires_at.tzinfo
-        else rt.expires_at.replace(tzinfo=timezone.utc)
-    )
-    max_age = max(0, int((expires_at - datetime.now(timezone.utc)).total_seconds()))
-
-    # Optionally rotate refresh token (issue new, revoke old)
-    # For now, just re-set same refresh token cookie
-    response.set_cookie(
-        key="refresh_token",
-        value=refresh_token,
-        httponly=True,
-        max_age=max_age,
-        samesite="strict",
-        secure=(settings.environment == "Production"),  # True in prod
-        path="/",
-    )
-
-    return {
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "token_type": "bearer",
-    }
+    assert rotation.token is not None and rotation.expires_at is not None
+    _set_refresh_cookie(response, rotation.token, rotation.expires_at)
+    return {"access_token": _access_token_for(user), "token_type": "bearer"}
 
 
 @router.post("/logout")
@@ -201,7 +217,7 @@ async def logout(
     return {"msg": "Successfully logged out"}
 
 
-@router.post("/forgot-password")
+@password_reset_router.post("/forgot-password")
 async def forgot_password(
     form_data: ForgotPasswordSchema,
     background_tasks: BackgroundTasks,
@@ -230,7 +246,7 @@ async def forgot_password(
     return {"message": "If this email exists, a reset link has been sent."}
 
 
-@router.post("/reset-password")
+@password_reset_router.post("/reset-password")
 async def reset_password(
     data: ResetPasswordSchema, session: AsyncSession = Depends(get_async_session)
 ):
