@@ -93,6 +93,15 @@ Pre-commit hooks run black, isort, flake8, and mypy automatically on commit.
 
 **Python version:** Keep `target-version` in `[tool.black]` (and the `python = "^X.Y"` constraint in `[tool.poetry.dependencies]`) in sync with the minimum Python version that OpenRVDAS ships on production. Don't bump these to match a dev machine's Python version.
 
+## Dependencies
+
+`pyproject.toml` and `poetry.lock` are what CI and the Docker image install. `requirements.txt` is for installs without Poetry (the OpenRVDAS installer uses it), so it must match `[tool.poetry.dependencies]` by hand:
+
+- Its minimum for each package is the version in `poetry.lock`, which is what CI tested.
+- Its cap matches Poetry's caret range: below the next major, or for `0.x` packages below the next minor.
+
+Change both files in the same PR, including the PRs Dependabot opens (`.github/dependabot.yml`), which only update `pyproject.toml` and `poetry.lock`.
+
 ## Architecture
 
 ### Request Flow
