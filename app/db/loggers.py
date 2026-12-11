@@ -39,6 +39,7 @@ class LoggerCRUD(CachedAsyncCRUDBase):
         latest = max(states, key=lambda s: s.timestamp) if states else None
         return {
             "id": logger.id,
+            "deadman_seconds": logger.deadman_seconds,
             "configs": [{"id": cfg.id} for cfg in getattr(logger, "configs", [])],
             "active_config": latest.config_id if latest else None,
             "running": bool(latest.running) if latest else False,

@@ -41,6 +41,27 @@ from app.models_openrvdas import LastUpdate
 
 
 ################################################################################
+def _deadman_seconds(logger_id: str, logger_info: Any) -> Optional[float]:
+    """Return a logger's deadman_seconds from its cruise definition entry,
+    or None if it has none. A value that isn't a positive number is logged
+    and dropped rather than stopping the cruise from loading;
+    validate_config reports it."""
+    value = logger_info.get("deadman_seconds") if isinstance(logger_info, dict) else None
+    if value is None:
+        return None
+    try:
+        seconds = float(value) if not isinstance(value, bool) else 0.0
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if seconds <= 0:
+        logging.warning(
+            "Ignoring deadman_seconds %r of logger %s: not a positive number",
+            value, logger_id)
+        return None
+    return seconds
+
+
+################################################################################
 class AsyncFastAPIServerAPI:
     """API for interacting with OpenRVDAS data store."""
 
@@ -132,7 +153,8 @@ class AsyncFastAPIServerAPI:
             loggers = await crud_loggers.list_loggers(session, hydrate_configs=True)
             return {
                 logger.get("id"): {
-                    "configs": {cfg.get("id"): cfg for cfg in logger.get("configs", [])}
+                    "configs": {cfg.get("id"): cfg for cfg in logger.get("configs", [])},
+                    "deadman_seconds": logger.get("deadman_seconds"),
                 }
                 for logger in loggers if logger.get("id")
             }
@@ -143,7 +165,10 @@ class AsyncFastAPIServerAPI:
             logger = await crud_loggers.get_logger(session, logger_id, hydrate_configs=True)
             if not logger:
                 raise KeyError(f"Logger {logger_id} not found")
-            return {"configs": {cfg.get("id"): cfg for cfg in logger.get("configs", [])}}
+            return {
+                "configs": {cfg.get("id"): cfg for cfg in logger.get("configs", [])},
+                "deadman_seconds": logger.get("deadman_seconds"),
+            }
         return await self._with_session(_inner)
 
     async def get_logger_config(self, config_id: str):
@@ -327,8 +352,10 @@ class AsyncFastAPIServerAPI:
 
             # 2. Loggers
             logger_objs = {
-                logger_id: await crud_loggers.create_logger(session, id=logger_id)
-                for logger_id in loggers_cfg.keys()
+                logger_id: await crud_loggers.create_logger(
+                    session, id=logger_id,
+                    deadman_seconds=_deadman_seconds(logger_id, logger_info))
+                for logger_id, logger_info in loggers_cfg.items()
             }
 
             # 3. Configs

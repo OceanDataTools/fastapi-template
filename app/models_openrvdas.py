@@ -73,6 +73,10 @@ class Logger(Base):
 
     id: Mapped[str] = mapped_column(String(255), primary_key=True)
 
+    # Seconds a running logger may go without data before logger_manager
+    # reports it as STALE; None means use logger_manager's default.
+    deadman_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
     configs: Mapped[List[Config]] = relationship("Config", back_populates="logger")
     config_states: Mapped[List[LoggerConfigState]] = relationship(
         "LoggerConfigState", back_populates="logger", passive_deletes="all"
