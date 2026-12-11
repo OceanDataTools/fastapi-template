@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from sqlalchemy import select
@@ -59,12 +59,18 @@ class CruiseCRUD(CachedAsyncCRUDBase):
         result = await session.execute(select(Cruise))
         cruise: Optional[Cruise] = result.scalar_one_or_none()
 
+        # Called whenever a cruise definition is loaded, so stamp it as loaded
+        # now. logger_manager watches loaded_time to notice a (re)load, and
+        # the column's server default only applies when the row is created.
+        loaded_time = datetime.now(timezone.utc)
+
         if cruise is None:
             cruise = Cruise(
                 id=cruise_id,
                 start=start,
                 end=end,
                 config_filename=config_filename,
+                loaded_time=loaded_time,
             )
             session.add(cruise)
         else:
@@ -75,6 +81,7 @@ class CruiseCRUD(CachedAsyncCRUDBase):
                 cruise.end = end
             if config_filename is not None:
                 cruise.config_filename = config_filename
+            cruise.loaded_time = loaded_time
 
         await session.flush()
 
