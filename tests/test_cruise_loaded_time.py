@@ -11,12 +11,20 @@ from datetime import datetime
 import pytest
 
 
+def _date(year, month, day):
+    """A cruise date in the format the server API parses, which depends on
+    whether OpenRVDAS is importable (it isn't in this repo's CI)."""
+    from async_fastapi_server_api import DATE_FORMAT
+
+    return datetime(year, month, day).strftime(DATE_FORMAT)
+
+
 def _cruise_definition(cruise_id="TEST", logger="gyr1"):
     return {
         "cruise": {
             "id": cruise_id,
-            "start": "2019-07-01",
-            "end": "2019-12-31",
+            "start": _date(2019, 7, 1),
+            "end": _date(2019, 12, 31),
             "config_filename": f"test/{cruise_id}.yaml",
         },
         "loggers": {logger: {"configs": [f"{logger}->off"]}},
