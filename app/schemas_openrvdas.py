@@ -92,6 +92,7 @@ class LoggerUpdate(LoggerBase):
 
 class LoggerOut(BaseModel):
     id: str
+    deadman_seconds: Optional[float] = None
     configs: List[ConfigRef] = Field(default_factory=list)
     active_config: Optional[str] = None
     running: bool = False
