@@ -326,44 +326,102 @@ def _parse_log_entry(source: str, cds_ts: float, value: object) -> dict | None:
 
 
 _LOG_HISTORY_RECORDS = 100  # Records per logger to fetch on first connect
+# The CDS expands a wildcard against the fields it has at subscribe time, so
+# subscribe again this often to pick up loggers that have started since (#106).
+_LOG_RESUBSCRIBE_SECONDS = 10.0
+# Each resubscribe looks back over the time since the previous one, plus this
+# much, so a field created in between has all its records covered.
+_LOG_RESUBSCRIBE_MARGIN_SECONDS = 5.0
+# ...but no further than this, e.g. after a long CDS outage
+_LOG_RESUBSCRIBE_MAX_LOOKBACK_SECONDS = 300.0
+
+
+def _log_history(subscribed_at: float | None) -> dict:
+    """The lookback for a stderr subscribe: on the first one (subscribed_at
+    None), the last _LOG_HISTORY_RECORDS records of each field, so a page
+    refresh gets recent history; after that, everything since the previous
+    subscribe began (_clock() time), plus a margin."""
+    if subscribed_at is None:
+        # seconds=1 is required: seconds=0 makes the CDS skip the
+        # back_records logic. With seconds=1 every existing record is
+        # "older than 1 second", so the CDS returns exactly back_records of
+        # each field.
+        return {"seconds": 1, "back_records": _LOG_HISTORY_RECORDS}
+    lookback = _clock() - subscribed_at + _LOG_RESUBSCRIBE_MARGIN_SECONDS
+    return {"seconds": min(lookback, _LOG_RESUBSCRIBE_MAX_LOOKBACK_SECONDS)}
+
+
+def _new_log_entries(data: dict, cursors: dict[str, float]) -> list:
+    """Log entries from one CDS data message, oldest first, skipping records
+    already sent: those no newer than the field's cursor, the CDS timestamp
+    of the last record sent from it. Advances the cursors."""
+    entries = []
+    for field_name, pairs in data.items():
+        if not field_name.startswith("stderr:") or not isinstance(pairs, list):
+            continue
+        if field_name == "stderr:logger_manager":
+            source = "logger_manager"
+        elif field_name.startswith("stderr:logger:"):
+            source = field_name.removeprefix("stderr:logger:")
+        else:
+            continue
+
+        valid = [
+            pair
+            for pair in pairs
+            if isinstance(pair, (list, tuple))
+            and len(pair) >= 2
+            and isinstance(pair[0], (int, float))
+        ]
+        cursor = cursors.get(field_name)
+        for pair in sorted(valid, key=lambda p: p[0]):
+            timestamp = pair[0]
+            if cursor is not None and timestamp <= cursor:
+                continue  # already sent, before a resubscribe
+            cursor = timestamp
+            entry = _parse_log_entry(source, timestamp, pair[1])
+            if entry:
+                entries.append(entry)
+        if cursor is not None:
+            cursors[field_name] = cursor
+
+    entries.sort(key=lambda e: e["timestamp"])
+    return entries
 
 
 async def _cds_log_loop(websocket: WebSocket) -> None:
     """Subscribe to stderr fields in the CDS and forward log entries to the client.
 
     Uses CDS wildcard subscriptions (stderr:logger:*) so every logger field is
-    covered regardless of whether its name matches the DB.  Reconnects on
-    timeout so the wildcard is re-evaluated after a config change adds new
-    logger fields to the CDS cache.
+    covered regardless of whether its name matches the DB. The CDS expands a
+    wildcard only when it gets a subscribe, so this subscribes again every
+    _LOG_RESUBSCRIBE_SECONDS, and after a reconnect, to pick up loggers that
+    have started since.
 
-    On the first connect a lookback window is used so recent log history is
-    sent immediately (restoring the log panel and warning indicators after a
-    page refresh).  Subsequent reconnects use seconds=0 to avoid re-sending
-    already-delivered messages.
+    The first subscribe sends recent history (restoring the log panel and
+    warning indicators after a page refresh). Each later one looks back over
+    the time since the one before, so nothing a new logger logged in between
+    is lost, and a cursor per field drops the records already sent, so
+    nothing is sent twice.
     """
     retry_delay = 1.0
-    first_connect = True
+    cursors: dict[str, float] = {}
+    # _clock() time of the latest subscribe, or None before the first
+    subscribed_at: float | None = None
+    fields_pattern = ("stderr:logger_manager", "stderr:logger:*")
+
+    async def _subscribe(cds_ws) -> None:
+        nonlocal subscribed_at
+        history = _log_history(subscribed_at)
+        subscribed_at = _clock()
+        fields = {name: history for name in fields_pattern}
+        await cds_ws.send(json.dumps({"type": "subscribe", "fields": fields}))
 
     while True:
         try:
-            if first_connect:
-                # seconds=1 is required — seconds=0 causes the CDS to skip the
-                # back_records logic entirely via an early continue.  seconds=1
-                # makes every existing record "older than 1 second", so the CDS
-                # sets the lookback boundary just before the Nth-from-last record
-                # and returns exactly back_records records per field.
-                history = {"seconds": 1, "back_records": _LOG_HISTORY_RECORDS}
-            else:
-                history = {"seconds": 0}
-            fields: dict = {
-                "stderr:logger_manager": history,
-                "stderr:logger:*": history,
-            }
-
             async with websockets.connect(_cds_url(), max_size=None) as cds_ws:
                 retry_delay = 1.0
-                first_connect = False
-                await cds_ws.send(json.dumps({"type": "subscribe", "fields": fields}))
+                await _subscribe(cds_ws)
 
                 while True:
                     try:
@@ -371,48 +429,35 @@ async def _cds_log_loop(websocket: WebSocket) -> None:
                             cds_ws.recv(), timeout=_CDS_RECV_TIMEOUT
                         )
                     except asyncio.TimeoutError:
-                        break  # Reconnect to refresh logger list
+                        break  # Reconnect
 
                     msg = json.loads(raw if isinstance(raw, str) else raw.decode())
 
                     if msg.get("type") == "subscribe" and msg.get("status") == 200:
                         await cds_ws.send(_READY)
+                        continue
+                    # The CDS answers each "ready" with one "data" message,
+                    # after a "ready" status 400 if no field matched; answer
+                    # only the "data".
+                    if msg.get("type") != "data":
+                        continue
 
-                    elif msg.get("type") == "data":
-                        data = msg.get("data") or {}
-                        entries = []
+                    entries = _new_log_entries(msg.get("data") or {}, cursors)
+                    if entries:
+                        try:
+                            await websocket.send_json(
+                                {
+                                    "type": "log_entries",
+                                    "data": entries,
+                                }
+                            )
+                        except Exception:
+                            return  # Client disconnected
 
-                        for field_name, pairs in data.items():
-                            if not field_name.startswith("stderr:") or not isinstance(
-                                pairs, list
-                            ):
-                                continue
-                            if field_name == "stderr:logger_manager":
-                                source = "logger_manager"
-                            elif field_name.startswith("stderr:logger:"):
-                                source = field_name.removeprefix("stderr:logger:")
-                            else:
-                                continue
-
-                            for pair in pairs:
-                                if not isinstance(pair, (list, tuple)) or len(pair) < 2:
-                                    continue
-                                entry = _parse_log_entry(source, pair[0], pair[1])
-                                if entry:
-                                    entries.append(entry)
-
-                        if entries:
-                            entries.sort(key=lambda e: e["timestamp"])
-                            try:
-                                await websocket.send_json(
-                                    {
-                                        "type": "log_entries",
-                                        "data": entries,
-                                    }
-                                )
-                            except Exception:
-                                return  # Client disconnected
-
+                    assert subscribed_at is not None
+                    if _clock() - subscribed_at >= _LOG_RESUBSCRIBE_SECONDS:
+                        await _subscribe(cds_ws)
+                    else:
                         await cds_ws.send(_READY)
 
         except Exception as e:
