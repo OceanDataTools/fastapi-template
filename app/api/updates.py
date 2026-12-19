@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 
 import websockets
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -30,6 +31,23 @@ _CDS_RECV_TIMEOUT = 60.0
 # activity fields come from logger_manager (OpenRVDAS #765) and are sent only
 # when present, so an older logger_manager still works.
 _ACTIVITY_FIELDS = ("records", "seconds_since_data", "data_status", "readers")
+
+# Each logger's ActivityWriter (OpenRVDAS #765) publishes
+# status:activity:<logger> about once a second.
+_ACTIVITY_PREFIX = "status:activity:"
+# The CDS expands a wildcard against the fields it has at subscribe time, so
+# subscribe again this often to pick up loggers that have started since.
+_ACTIVITY_RESUBSCRIBE_SECONDS = 10.0
+# Activity records older than this aren't passed on: the CDS keeps a stopped
+# logger's last record, and sends it again on each subscribe.
+_ACTIVITY_MAX_AGE_SECONDS = 5.0
+# The fields of an activity record passed on to the client
+_ACTIVITY_RECORD_FIELDS = ("records", "seconds_since_data", "deadman_seconds", "stale")
+
+
+def _clock() -> float:
+    """Seconds on a monotonic clock, for the resubscribe interval."""
+    return time.monotonic()
 
 
 def _cds_url() -> str:
@@ -155,6 +173,103 @@ async def _cds_status_loop(websocket: WebSocket) -> None:
             await _notify(False)
             logger.debug(
                 "CDS status loop: %s: %s, retrying in %.1fs",
+                type(e).__name__,
+                e,
+                retry_delay,
+            )
+            await asyncio.sleep(retry_delay)
+            retry_delay = min(retry_delay * 2, 30.0)
+
+
+def _logger_activities(data: dict, now: float) -> dict:
+    """The client's logger_activity payload from one CDS data message: for
+    each status:activity:<logger> field, its latest record if that is no
+    more than _ACTIVITY_MAX_AGE_SECONDS old, plus that age in seconds."""
+    activities = {}
+    for field_name, pairs in data.items():
+        if not field_name.startswith(_ACTIVITY_PREFIX) or not isinstance(pairs, list):
+            continue
+        logger_id = field_name.removeprefix(_ACTIVITY_PREFIX)
+        if not logger_id or not pairs:
+            continue
+        pair = pairs[-1]
+        if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+            continue
+        timestamp, value = pair[0], pair[1]
+        if not isinstance(timestamp, (int, float)) or not isinstance(value, dict):
+            continue
+        age = max(0.0, now - timestamp)
+        if age > _ACTIVITY_MAX_AGE_SECONDS:
+            continue
+        activity = {field: value.get(field) for field in _ACTIVITY_RECORD_FIELDS}
+        activity["age"] = round(age, 3)
+        activities[logger_id] = activity
+    return activities
+
+
+async def _cds_activity_loop(websocket: WebSocket) -> None:
+    """Subscribe to status:activity:* in the CDS and forward each logger's
+    latest activity record to the client as {"type": "logger_activity",
+    "data": {<logger>: {records, seconds_since_data, deadman_seconds, stale,
+    age}}}.
+
+    Subscribes again every _ACTIVITY_RESUBSCRIBE_SECONDS, so that loggers
+    started after the first subscribe are included. Doing so resends the
+    latest record of every field, including those of loggers that have since
+    stopped; _logger_activities() drops records that old. The client should
+    likewise treat a logger whose activity stops arriving as having none.
+
+    CDS connectivity is reported by _cds_status_loop, not here.
+    """
+    retry_delay = 1.0
+    subscribe = json.dumps(
+        {"type": "subscribe", "fields": {f"{_ACTIVITY_PREFIX}*": {"seconds": -1}}}
+    )
+    while True:
+        try:
+            async with websockets.connect(_cds_url(), max_size=None) as cds_ws:
+                retry_delay = 1.0
+                await cds_ws.send(subscribe)
+                subscribed_at = _clock()
+
+                while True:
+                    try:
+                        raw = await asyncio.wait_for(
+                            cds_ws.recv(), timeout=_CDS_RECV_TIMEOUT
+                        )
+                    except asyncio.TimeoutError:
+                        break  # Reconnect
+
+                    msg = json.loads(raw if isinstance(raw, str) else raw.decode())
+                    msg_type = msg.get("type")
+
+                    if msg_type == "subscribe" and msg.get("status") == 200:
+                        await cds_ws.send(_READY)
+                        continue
+                    # The CDS answers each "ready" with one "data" message,
+                    # empty if nothing is new, after a "ready" status 400 if
+                    # no field matched; answer only the "data".
+                    if msg_type != "data":
+                        continue
+
+                    activities = _logger_activities(msg.get("data") or {}, time.time())
+                    if activities:
+                        try:
+                            await websocket.send_json(
+                                {"type": "logger_activity", "data": activities}
+                            )
+                        except Exception:
+                            return  # Client disconnected
+
+                    if _clock() - subscribed_at >= _ACTIVITY_RESUBSCRIBE_SECONDS:
+                        await cds_ws.send(subscribe)
+                        subscribed_at = _clock()
+                    else:
+                        await cds_ws.send(_READY)
+
+        except Exception as e:
+            logger.debug(
+                "CDS activity loop: %s: %s, retrying in %.1fs",
                 type(e).__name__,
                 e,
                 retry_delay,
@@ -313,25 +428,27 @@ async def _cds_log_loop(websocket: WebSocket) -> None:
 
 @router.websocket("/api/v1/updates/ws")
 async def logger_state_updates(websocket: WebSocket):
-    """Push state-change notifications, CDS health, live logger status, and log entries."""
+    """Push state-change notifications, CDS health, live logger status, data
+    activity, and log entries."""
     await websocket.accept()
 
     db_task = asyncio.create_task(_db_poll_loop(websocket))
     cds_task = asyncio.create_task(_cds_status_loop(websocket))
     log_task = asyncio.create_task(_cds_log_loop(websocket))
+    activity_task = asyncio.create_task(_cds_activity_loop(websocket))
+    tasks = [db_task, cds_task, log_task, activity_task]
 
     try:
         await asyncio.wait(
-            [db_task, cds_task, log_task],
+            tasks,
             return_when=asyncio.FIRST_COMPLETED,
         )
     except (WebSocketDisconnect, Exception):
         pass
     finally:
-        db_task.cancel()
-        cds_task.cancel()
-        log_task.cancel()
-        await asyncio.gather(db_task, cds_task, log_task, return_exceptions=True)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         try:
             await websocket.close()
         except Exception:
