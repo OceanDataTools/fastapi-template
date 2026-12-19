@@ -8,7 +8,7 @@ import sys
 import json
 from typing import Any, Dict, List, Optional
 from os.path import dirname, realpath
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import select, func
@@ -59,6 +59,25 @@ def _deadman_seconds(logger_id: str, logger_info: Any) -> Optional[float]:
             value, logger_id)
         return None
     return seconds
+
+
+################################################################################
+def _epoch(dt: datetime) -> float:
+    """Seconds since the epoch of a stored timestamp. SQLite gives back
+    naive datetimes; they're UTC."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _since_datetime(since_timestamp: Any) -> datetime:
+    """A ServerAPI since_timestamp (seconds since the epoch, or a datetime)
+    as a UTC datetime, for a coarse database filter."""
+    if isinstance(since_timestamp, datetime):
+        if since_timestamp.tzinfo is None:
+            return since_timestamp.replace(tzinfo=timezone.utc)
+        return since_timestamp
+    return datetime.fromtimestamp(float(since_timestamp), tz=timezone.utc)
 
 
 ################################################################################
@@ -131,9 +150,12 @@ class AsyncFastAPIServerAPI:
 
         return await self._with_session(_inner)
 
-    async def get_modes(self, hydrate_configs: bool = True):
+    async def get_modes(self):
+        """The names of the cruise's modes, as ServerAPI.get_modes() returns
+        them, e.g. ["off", "port", "underway"]."""
         async def _inner(session):
-            return await crud_modes.list_modes(session, hydrate_configs=hydrate_configs)
+            modes = await crud_modes.list_modes(session, hydrate_configs=False)
+            return [mode["id"] for mode in modes]
         return await self._with_session(_inner)
 
     async def get_active_mode(self, hydrate_configs: bool = True):
@@ -172,11 +194,16 @@ class AsyncFastAPIServerAPI:
         return await self._with_session(_inner)
 
     async def get_logger_config(self, config_id: str):
+        """The named config as a dict ({"readers": ..., "writers": ...}),
+        as ServerAPI.get_logger_config() returns it."""
         async def _inner(session):
-            cfg = await crud_configs.get_config(session, config_id)
+            try:
+                cfg = await crud_configs.get_config(session, config_id)
+            except NoResultFound:
+                cfg = None
             if not cfg:
                 raise KeyError(f"Config {config_id} not found")
-            return cfg.get("config_json")
+            return json.loads(cfg.get("config_json") or "{}")
         return await self._with_session(_inner)
 
     async def get_logger_configs(self, mode_id: Optional[str] = None):
@@ -237,26 +264,51 @@ class AsyncFastAPIServerAPI:
             return [cfg.get("id") for cfg in configs] if configs else []
         return await self._with_session(_inner)
 
-    async def get_status(self, since_timestamp: Optional[datetime] = None):
+    async def get_status(self, since_timestamp: Any = None):
+        """Status reports as ServerAPI.get_status() returns them:
+        {timestamp: {logger_id: {config, running, failed, pid, errors}}},
+        with timestamps in seconds since the epoch. Without since_timestamp,
+        each logger's most recent report; with it (seconds since the epoch,
+        or a datetime), every report after that time."""
         async def _inner(session):
-            if since_timestamp is None:
-                # Returns {logger_id: single_state_dict}
-                states = await crud_logger_config_state.get_latest_status_per_logger(session)
-                flat = list(states.values())
+            since = None if since_timestamp is None else _since_datetime(since_timestamp)
+            # {logger_id: [state, ...]}, most recently checked first. Status
+            # reports stamp last_checked; timestamp is when the config was
+            # chosen, so it isn't the report time.
+            states = await crud_logger_config_state.get_status_since_per_logger(session, since)
+            if since is None:
+                flat = [logger_states[0] for logger_states in states.values() if logger_states]
             else:
-                # Returns {logger_id: [list_of_state_dicts]}
-                states = await crud_logger_config_state.get_status_since_per_logger(session, since_timestamp)
-                flat = [s for states_list in states.values() for s in states_list]
-            return await crud_logger_config_state.reformat_status_by_timestamp_with_names(flat)
+                # The CRUD's since is inclusive; the contract is strictly after
+                flat = [
+                    s for logger_states in states.values() for s in logger_states
+                    if _epoch(s["last_checked"]) > since.timestamp()
+                ]
+            by_datetime = crud_logger_config_state.reformat_status_by_timestamp_with_names(flat)
+            return {_epoch(ts): loggers for ts, loggers in by_datetime.items()}
         return await self._with_session(_inner)
 
     async def get_message_log(self, source=None, user=None, log_level=sys.maxsize, since_timestamp=None):
+        """Log messages at or above log_level, as ServerAPI.get_message_log()
+        returns them: [(timestamp, source, user, log_level, message), ...],
+        oldest first, with timestamps in seconds since the epoch. Without
+        since_timestamp, only the most recent matching message; with it,
+        every matching message after that time."""
         async def _inner(session):
+            since = None if since_timestamp is None else _since_datetime(since_timestamp)
             log_messages = await crud_log_messages.get_log_messages(
-                session, source=source, user=user, log_level=log_level, since_timestamp=since_timestamp
+                session, source=source, user=user, min_log_level=log_level,
+                since=since, limit=1 if since is None else None,
             )
+            if since is not None:
+                # The CRUD's since is inclusive; the contract is strictly after
+                log_messages = [
+                    m for m in log_messages if _epoch(m["timestamp"]) > since.timestamp()
+                ]
+            # Oldest first. SQLite keeps whole seconds, so ties are broken by id.
+            log_messages.sort(key=lambda m: (_epoch(m["timestamp"]), m["id"]))
             return [
-                (m.timestamp.timestamp(), m.source, m.user, m.log_level, m.message)
+                (_epoch(m["timestamp"]), m["source"], m["user"], m["log_level"], m["message"])
                 for m in log_messages
             ]
         return await self._with_session(_inner)
@@ -287,6 +339,7 @@ class AsyncFastAPIServerAPI:
                     pid=logger_report.get("pid"),
                     errors=error_text,
                     update_timestamp=False,
+                    checked=True,
                 )
         await self._with_transaction(_inner)
 
