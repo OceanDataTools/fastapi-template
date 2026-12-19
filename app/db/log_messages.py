@@ -82,9 +82,12 @@ class LogMessageCRUD(CachedAsyncCRUDBase):
         since: Optional[datetime] = None,
         until: Optional[datetime] = None,
         limit: Optional[int] = None,
+        min_log_level: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Flexible filtered query. Not cached to avoid unbounded key explosion.
+        Flexible filtered query, newest first. log_level matches one level
+        exactly; min_log_level matches that level and above. Not cached to
+        avoid unbounded key explosion.
         """
         stmt = select(LogMessage)
         if source is not None:
@@ -93,6 +96,8 @@ class LogMessageCRUD(CachedAsyncCRUDBase):
             stmt = stmt.where(LogMessage.user == user)
         if log_level is not None:
             stmt = stmt.where(LogMessage.log_level == log_level)
+        if min_log_level is not None:
+            stmt = stmt.where(LogMessage.log_level >= min_log_level)
         if since is not None:
             stmt = stmt.where(LogMessage.timestamp >= since)
         if until is not None:
@@ -100,7 +105,10 @@ class LogMessageCRUD(CachedAsyncCRUDBase):
         if limit is not None:
             stmt = stmt.limit(limit)
 
-        result = await session.execute(stmt.order_by(LogMessage.timestamp.desc()))
+        # Newest first; SQLite keeps whole seconds, so ties go by id
+        result = await session.execute(
+            stmt.order_by(LogMessage.timestamp.desc(), LogMessage.id.desc())
+        )
         logs = result.scalars().all()
         return [self._serialize_log(log) for log in logs]
 
