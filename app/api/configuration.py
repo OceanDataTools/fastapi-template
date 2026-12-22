@@ -252,7 +252,13 @@ async def load_configuration(
         _require_openrvdas()
         cfg = read_config(str(target))
         cfg = expand_cruise_definition(cfg)
-        cfg["cruise"]["config_filename"] = config_filepath
+        # The cruise block is optional; if it's there, it must be a mapping
+        cruise = cfg.get("cruise")
+        if cruise is None:
+            cruise = cfg["cruise"] = {}
+        if not isinstance(cruise, dict):
+            raise ValueError("The cruise section must be a mapping (id, start, end)")
+        cruise["config_filename"] = config_filepath
 
         await server_api.load_configuration(cfg)
 
