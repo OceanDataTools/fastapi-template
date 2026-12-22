@@ -51,6 +51,9 @@ class CruiseCRUD(CachedAsyncCRUDBase):
         end: Optional[datetime] = None,
         config_filename: Optional[str] = None,
     ) -> Dict[str, Any]:
+        """Create the cruise, or replace the existing one's id, dates and
+        config filename: called each time a cruise definition is loaded, so
+        a value the new definition leaves out is cleared, not kept."""
         if start is not None and end is not None and start > end:
             raise ValueError(
                 f"Cruise start time ({start}) cannot be after end time ({end})"
@@ -75,12 +78,9 @@ class CruiseCRUD(CachedAsyncCRUDBase):
             session.add(cruise)
         else:
             cruise.id = cruise_id
-            if start is not None:
-                cruise.start = start
-            if end is not None:
-                cruise.end = end
-            if config_filename is not None:
-                cruise.config_filename = config_filename
+            cruise.start = start
+            cruise.end = end
+            cruise.config_filename = config_filename
             cruise.loaded_time = loaded_time
 
         await session.flush()

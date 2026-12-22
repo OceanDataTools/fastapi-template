@@ -8,7 +8,7 @@ import sys
 import json
 from typing import Any, Dict, List, Optional
 from os.path import dirname, realpath
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import select, func
@@ -16,15 +16,9 @@ from sqlalchemy.exc import NoResultFound
 
 sys.path.append(dirname(dirname(realpath(__file__))))
 try:
-    from logger.utils.timestamp import datetime_obj, DATE_FORMAT  # noqa: E402
+    from logger.utils.timestamp import DATE_FORMAT  # noqa: E402
 except ImportError:
-    DATE_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"  # type: ignore[assignment]
-
-    def datetime_obj(timestring: Any, time_format: str = DATE_FORMAT) -> Optional[datetime]:  # type: ignore[misc]
-        try:
-            return datetime.strptime(timestring, time_format)
-        except Exception:
-            return None
+    DATE_FORMAT = "%Y-%m-%d"  # type: ignore[assignment]  # as in logger.utils.timestamp
 
 sys.path.append(dirname(realpath(__file__)))
 from app.db.session import AsyncSessionLocal
@@ -59,6 +53,40 @@ def _deadman_seconds(logger_id: str, logger_info: Any) -> Optional[float]:
             value, logger_id)
         return None
     return seconds
+
+
+################################################################################
+def _cruise_date(name: str, value: Any) -> Optional[datetime]:
+    """A cruise definition's start or end as a UTC datetime, or None if it
+    has none. YAML gives an unquoted date (start: 2026-01-05) as a date, a
+    quoted one as a string; both are accepted, as is a datetime or an ISO
+    8601 date and time. Anything else raises ValueError, which the load
+    endpoint returns as a 400."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return datetime.strptime(text, DATE_FORMAT).replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+        else:
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    raise ValueError(
+        f"Cruise {name} {value!r} isn't a date; use YYYY-MM-DD, e.g. 2026-01-05")
+
+
+def _format_date(value: Optional[datetime]) -> Optional[str]:
+    """A stored cruise date as get_configuration() returns it, or None."""
+    return datetime.strftime(value, DATE_FORMAT) if value else None
 
 
 ################################################################################
@@ -138,8 +166,8 @@ class AsyncFastAPIServerAPI:
 
             return {
                 "id": cruise["id"] if cruise else None,
-                "start": datetime.strftime(cruise["start"], DATE_FORMAT) if cruise else None,
-                "end": datetime.strftime(cruise["end"], DATE_FORMAT) if cruise else None,
+                "start": _format_date(cruise["start"]),
+                "end": _format_date(cruise["end"]),
                 "config_filename": cruise.get("config_filename") if cruise else None,
                 "loaded_time": cruise.get("loaded_time") if cruise else None,
                 "active_mode": active_mode["id"] if active_mode else None,
@@ -370,7 +398,12 @@ class AsyncFastAPIServerAPI:
         return await self._with_transaction(_inner)
 
     async def load_configuration(self, configuration: Dict[str, Any], preserve_mode: bool = False):
-        cruise_cfg = configuration.get("cruise", {})
+        # The cruise block is optional, as it is to OpenRVDAS's own loaders
+        cruise_cfg = configuration.get("cruise") or {}
+        if not isinstance(cruise_cfg, dict):
+            raise ValueError("The cruise section must be a mapping (id, start, end)")
+        cruise_start = _cruise_date("start", cruise_cfg.get("start"))
+        cruise_end = _cruise_date("end", cruise_cfg.get("end"))
         loggers_cfg = configuration.get("loggers")
         modes_cfg = configuration.get("modes")
         default_mode_id = configuration.get("default_mode")
@@ -395,11 +428,13 @@ class AsyncFastAPIServerAPI:
                 await crud_configs.delete_config(session, cfg["id"])
 
             # 1. Cruise
+            #    Each load replaces the cruise's id, dates and filename, so a
+            #    definition without dates doesn't keep the last one's.
             cruise = await crud_cruise.upsert_cruise(
                 session,
-                cruise_id=cruise_cfg.get("id", "Cruise"),
-                start=datetime_obj(cruise_cfg.get("start"), time_format=DATE_FORMAT) if cruise_cfg.get("start") else None,
-                end=datetime_obj(cruise_cfg.get("end"), time_format=DATE_FORMAT) if cruise_cfg.get("end") else None,
+                cruise_id=str(cruise_cfg.get("id") or "Cruise"),
+                start=cruise_start,
+                end=cruise_end,
                 config_filename=cruise_cfg.get("config_filename")
             )
 
