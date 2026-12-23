@@ -26,12 +26,6 @@ _READY = json.dumps({"type": "ready"})
 # (20 s) so routine keepalive pings don't trigger a reconnect.
 _CDS_RECV_TIMEOUT = 60.0
 
-# Fields of each logger's status:logger_status entry passed on to the client,
-# besides "status". "config" is always sent (None if missing). The data
-# activity fields come from logger_manager (OpenRVDAS #765) and are sent only
-# when present, so an older logger_manager still works.
-_ACTIVITY_FIELDS = ("records", "seconds_since_data", "data_status", "readers")
-
 # Each logger's ActivityWriter (OpenRVDAS #765) publishes
 # status:activity:<logger> about once a second.
 _ACTIVITY_PREFIX = "status:activity:"
@@ -87,12 +81,9 @@ async def _db_poll_loop(websocket: WebSocket) -> None:
 
 def _logger_status(info: dict) -> dict:
     """The part of one logger's status:logger_status entry sent to the
-    client: its status and config, and its data activity if reported."""
-    status = {"status": info["status"], "config": info.get("config")}
-    for field in _ACTIVITY_FIELDS:
-        if field in info:
-            status[field] = info[field]
-    return status
+    client: its status and its config (None if missing). Data activity comes
+    from the ActivityWriter's status:activity:<logger> records instead."""
+    return {"status": info["status"], "config": info.get("config")}
 
 
 async def _cds_status_loop(websocket: WebSocket) -> None:
