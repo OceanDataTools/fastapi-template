@@ -37,6 +37,7 @@ class LoggerConfigStateCRUD(CachedAsyncCRUDBase):
         return {
             "id": state.id,
             "timestamp": state.timestamp,
+            "last_checked": state.last_checked,
             "logger_id": state.logger_id,
             "config_id": state.config_id,
             "running": state.running,
@@ -57,6 +58,7 @@ class LoggerConfigStateCRUD(CachedAsyncCRUDBase):
         pid: Optional[int] = None,
         errors: Optional[str] = None,
         update_timestamp: bool = True,
+        checked: bool = False,
         return_serialized: bool = True,
     ) -> Union[Dict[str, Any], LoggerConfigState, None]:
         stmt = select(LoggerConfigState).where(
@@ -92,6 +94,10 @@ class LoggerConfigStateCRUD(CachedAsyncCRUDBase):
                 state.errors = errors
             if update_timestamp:
                 state.timestamp = datetime.now(timezone.utc)
+            if checked:
+                # A status report: stamp it even when nothing in it changed,
+                # which would otherwise issue no UPDATE (and no onupdate)
+                state.last_checked = datetime.now(timezone.utc)
 
         await session.flush()
         serialized = self._serialize(state)
@@ -226,13 +232,16 @@ class LoggerConfigStateCRUD(CachedAsyncCRUDBase):
     async def get_status_since_per_logger(
         self,
         session: AsyncSession,
-        since_timestamp: datetime,
+        since_timestamp: Optional[datetime] = None,
         hydrate_configs: bool = False,
     ) -> Dict[str, List[Dict[str, Any]]]:
-        stmt = (
-            select(LoggerConfigState)
-            .where(LoggerConfigState.timestamp >= since_timestamp)
-            .order_by(LoggerConfigState.logger_id, desc(LoggerConfigState.timestamp))
+        """Each logger's states last checked (reported on) at or after
+        since_timestamp, or all of them if it's None, newest first."""
+        stmt = select(LoggerConfigState)
+        if since_timestamp is not None:
+            stmt = stmt.where(LoggerConfigState.last_checked >= since_timestamp)
+        stmt = stmt.order_by(
+            LoggerConfigState.logger_id, desc(LoggerConfigState.last_checked)
         )
         result = await session.execute(stmt)
         states = result.scalars().all()
@@ -306,9 +315,11 @@ class LoggerConfigStateCRUD(CachedAsyncCRUDBase):
     def reformat_status_by_timestamp_with_names(
         states: List[Dict[str, Any]],
     ) -> Dict[datetime, Dict[str, Dict[str, Any]]]:
+        """States as ServerAPI.get_status() lays them out, keyed by when
+        each was last checked: {last_checked: {logger_id: {...}}}."""
         reformatted: Dict[datetime, Dict[str, Dict[str, Any]]] = {}
         for state in states:
-            ts = state["timestamp"]
+            ts = state["last_checked"]
             reformatted.setdefault(ts, {})[state["logger_id"]] = {
                 "config": state["config_id"],
                 "running": state["running"],

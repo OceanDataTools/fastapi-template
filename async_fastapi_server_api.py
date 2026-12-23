@@ -8,7 +8,7 @@ import sys
 import json
 from typing import Any, Dict, List, Optional
 from os.path import dirname, realpath
-from datetime import datetime
+from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import select, func
@@ -16,15 +16,9 @@ from sqlalchemy.exc import NoResultFound
 
 sys.path.append(dirname(dirname(realpath(__file__))))
 try:
-    from logger.utils.timestamp import datetime_obj, DATE_FORMAT  # noqa: E402
+    from logger.utils.timestamp import DATE_FORMAT  # noqa: E402
 except ImportError:
-    DATE_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"  # type: ignore[assignment]
-
-    def datetime_obj(timestring: Any, time_format: str = DATE_FORMAT) -> Optional[datetime]:  # type: ignore[misc]
-        try:
-            return datetime.strptime(timestring, time_format)
-        except Exception:
-            return None
+    DATE_FORMAT = "%Y-%m-%d"  # type: ignore[assignment]  # as in logger.utils.timestamp
 
 sys.path.append(dirname(realpath(__file__)))
 from app.db.session import AsyncSessionLocal
@@ -41,24 +35,56 @@ from app.models_openrvdas import LastUpdate
 
 
 ################################################################################
-def _deadman_seconds(logger_id: str, logger_info: Any) -> Optional[float]:
-    """Return a logger's deadman_seconds from its cruise definition entry,
-    or None if it has none. A value that isn't a positive number is logged
-    and dropped rather than stopping the cruise from loading;
-    validate_config reports it."""
-    value = logger_info.get("deadman_seconds") if isinstance(logger_info, dict) else None
-    if value is None:
+def _cruise_date(name: str, value: Any) -> Optional[datetime]:
+    """A cruise definition's start or end as a UTC datetime, or None if it
+    has none. YAML gives an unquoted date (start: 2026-01-05) as a date, a
+    quoted one as a string; both are accepted, as is a datetime or an ISO
+    8601 date and time. Anything else raises ValueError, which the load
+    endpoint returns as a 400."""
+    if value is None or value == "":
         return None
-    try:
-        seconds = float(value) if not isinstance(value, bool) else 0.0
-    except (TypeError, ValueError):
-        seconds = 0.0
-    if seconds <= 0:
-        logging.warning(
-            "Ignoring deadman_seconds %r of logger %s: not a positive number",
-            value, logger_id)
-        return None
-    return seconds
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return datetime.strptime(text, DATE_FORMAT).replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+        else:
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    raise ValueError(
+        f"Cruise {name} {value!r} isn't a date; use YYYY-MM-DD, e.g. 2026-01-05")
+
+
+def _format_date(value: Optional[datetime]) -> Optional[str]:
+    """A stored cruise date as get_configuration() returns it, or None."""
+    return datetime.strftime(value, DATE_FORMAT) if value else None
+
+
+################################################################################
+def _epoch(dt: datetime) -> float:
+    """Seconds since the epoch of a stored timestamp. SQLite gives back
+    naive datetimes; they're UTC."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _since_datetime(since_timestamp: Any) -> datetime:
+    """A ServerAPI since_timestamp (seconds since the epoch, or a datetime)
+    as a UTC datetime, for a coarse database filter."""
+    if isinstance(since_timestamp, datetime):
+        if since_timestamp.tzinfo is None:
+            return since_timestamp.replace(tzinfo=timezone.utc)
+        return since_timestamp
+    return datetime.fromtimestamp(float(since_timestamp), tz=timezone.utc)
 
 
 ################################################################################
@@ -119,8 +145,8 @@ class AsyncFastAPIServerAPI:
 
             return {
                 "id": cruise["id"] if cruise else None,
-                "start": datetime.strftime(cruise["start"], DATE_FORMAT) if cruise else None,
-                "end": datetime.strftime(cruise["end"], DATE_FORMAT) if cruise else None,
+                "start": _format_date(cruise["start"]),
+                "end": _format_date(cruise["end"]),
                 "config_filename": cruise.get("config_filename") if cruise else None,
                 "loaded_time": cruise.get("loaded_time") if cruise else None,
                 "active_mode": active_mode["id"] if active_mode else None,
@@ -131,9 +157,12 @@ class AsyncFastAPIServerAPI:
 
         return await self._with_session(_inner)
 
-    async def get_modes(self, hydrate_configs: bool = True):
+    async def get_modes(self):
+        """The names of the cruise's modes, as ServerAPI.get_modes() returns
+        them, e.g. ["off", "port", "underway"]."""
         async def _inner(session):
-            return await crud_modes.list_modes(session, hydrate_configs=hydrate_configs)
+            modes = await crud_modes.list_modes(session, hydrate_configs=False)
+            return [mode["id"] for mode in modes]
         return await self._with_session(_inner)
 
     async def get_active_mode(self, hydrate_configs: bool = True):
@@ -154,7 +183,6 @@ class AsyncFastAPIServerAPI:
             return {
                 logger.get("id"): {
                     "configs": {cfg.get("id"): cfg for cfg in logger.get("configs", [])},
-                    "deadman_seconds": logger.get("deadman_seconds"),
                 }
                 for logger in loggers if logger.get("id")
             }
@@ -167,16 +195,20 @@ class AsyncFastAPIServerAPI:
                 raise KeyError(f"Logger {logger_id} not found")
             return {
                 "configs": {cfg.get("id"): cfg for cfg in logger.get("configs", [])},
-                "deadman_seconds": logger.get("deadman_seconds"),
             }
         return await self._with_session(_inner)
 
     async def get_logger_config(self, config_id: str):
+        """The named config as a dict ({"readers": ..., "writers": ...}),
+        as ServerAPI.get_logger_config() returns it."""
         async def _inner(session):
-            cfg = await crud_configs.get_config(session, config_id)
+            try:
+                cfg = await crud_configs.get_config(session, config_id)
+            except NoResultFound:
+                cfg = None
             if not cfg:
                 raise KeyError(f"Config {config_id} not found")
-            return cfg.get("config_json")
+            return json.loads(cfg.get("config_json") or "{}")
         return await self._with_session(_inner)
 
     async def get_logger_configs(self, mode_id: Optional[str] = None):
@@ -237,26 +269,51 @@ class AsyncFastAPIServerAPI:
             return [cfg.get("id") for cfg in configs] if configs else []
         return await self._with_session(_inner)
 
-    async def get_status(self, since_timestamp: Optional[datetime] = None):
+    async def get_status(self, since_timestamp: Any = None):
+        """Status reports as ServerAPI.get_status() returns them:
+        {timestamp: {logger_id: {config, running, failed, pid, errors}}},
+        with timestamps in seconds since the epoch. Without since_timestamp,
+        each logger's most recent report; with it (seconds since the epoch,
+        or a datetime), every report after that time."""
         async def _inner(session):
-            if since_timestamp is None:
-                # Returns {logger_id: single_state_dict}
-                states = await crud_logger_config_state.get_latest_status_per_logger(session)
-                flat = list(states.values())
+            since = None if since_timestamp is None else _since_datetime(since_timestamp)
+            # {logger_id: [state, ...]}, most recently checked first. Status
+            # reports stamp last_checked; timestamp is when the config was
+            # chosen, so it isn't the report time.
+            states = await crud_logger_config_state.get_status_since_per_logger(session, since)
+            if since is None:
+                flat = [logger_states[0] for logger_states in states.values() if logger_states]
             else:
-                # Returns {logger_id: [list_of_state_dicts]}
-                states = await crud_logger_config_state.get_status_since_per_logger(session, since_timestamp)
-                flat = [s for states_list in states.values() for s in states_list]
-            return await crud_logger_config_state.reformat_status_by_timestamp_with_names(flat)
+                # The CRUD's since is inclusive; the contract is strictly after
+                flat = [
+                    s for logger_states in states.values() for s in logger_states
+                    if _epoch(s["last_checked"]) > since.timestamp()
+                ]
+            by_datetime = crud_logger_config_state.reformat_status_by_timestamp_with_names(flat)
+            return {_epoch(ts): loggers for ts, loggers in by_datetime.items()}
         return await self._with_session(_inner)
 
     async def get_message_log(self, source=None, user=None, log_level=sys.maxsize, since_timestamp=None):
+        """Log messages at or above log_level, as ServerAPI.get_message_log()
+        returns them: [(timestamp, source, user, log_level, message), ...],
+        oldest first, with timestamps in seconds since the epoch. Without
+        since_timestamp, only the most recent matching message; with it,
+        every matching message after that time."""
         async def _inner(session):
+            since = None if since_timestamp is None else _since_datetime(since_timestamp)
             log_messages = await crud_log_messages.get_log_messages(
-                session, source=source, user=user, log_level=log_level, since_timestamp=since_timestamp
+                session, source=source, user=user, min_log_level=log_level,
+                since=since, limit=1 if since is None else None,
             )
+            if since is not None:
+                # The CRUD's since is inclusive; the contract is strictly after
+                log_messages = [
+                    m for m in log_messages if _epoch(m["timestamp"]) > since.timestamp()
+                ]
+            # Oldest first. SQLite keeps whole seconds, so ties are broken by id.
+            log_messages.sort(key=lambda m: (_epoch(m["timestamp"]), m["id"]))
             return [
-                (m.timestamp.timestamp(), m.source, m.user, m.log_level, m.message)
+                (_epoch(m["timestamp"]), m["source"], m["user"], m["log_level"], m["message"])
                 for m in log_messages
             ]
         return await self._with_session(_inner)
@@ -287,6 +344,7 @@ class AsyncFastAPIServerAPI:
                     pid=logger_report.get("pid"),
                     errors=error_text,
                     update_timestamp=False,
+                    checked=True,
                 )
         await self._with_transaction(_inner)
 
@@ -317,7 +375,12 @@ class AsyncFastAPIServerAPI:
         return await self._with_transaction(_inner)
 
     async def load_configuration(self, configuration: Dict[str, Any], preserve_mode: bool = False):
-        cruise_cfg = configuration.get("cruise", {})
+        # The cruise block is optional, as it is to OpenRVDAS's own loaders
+        cruise_cfg = configuration.get("cruise") or {}
+        if not isinstance(cruise_cfg, dict):
+            raise ValueError("The cruise section must be a mapping (id, start, end)")
+        cruise_start = _cruise_date("start", cruise_cfg.get("start"))
+        cruise_end = _cruise_date("end", cruise_cfg.get("end"))
         loggers_cfg = configuration.get("loggers")
         modes_cfg = configuration.get("modes")
         default_mode_id = configuration.get("default_mode")
@@ -342,20 +405,20 @@ class AsyncFastAPIServerAPI:
                 await crud_configs.delete_config(session, cfg["id"])
 
             # 1. Cruise
+            #    Each load replaces the cruise's id, dates and filename, so a
+            #    definition without dates doesn't keep the last one's.
             cruise = await crud_cruise.upsert_cruise(
                 session,
-                cruise_id=cruise_cfg.get("id", "Cruise"),
-                start=datetime_obj(cruise_cfg.get("start"), time_format=DATE_FORMAT) if cruise_cfg.get("start") else None,
-                end=datetime_obj(cruise_cfg.get("end"), time_format=DATE_FORMAT) if cruise_cfg.get("end") else None,
+                cruise_id=str(cruise_cfg.get("id") or "Cruise"),
+                start=cruise_start,
+                end=cruise_end,
                 config_filename=cruise_cfg.get("config_filename")
             )
 
             # 2. Loggers
             logger_objs = {
-                logger_id: await crud_loggers.create_logger(
-                    session, id=logger_id,
-                    deadman_seconds=_deadman_seconds(logger_id, logger_info))
-                for logger_id, logger_info in loggers_cfg.items()
+                logger_id: await crud_loggers.create_logger(session, id=logger_id)
+                for logger_id in loggers_cfg
             }
 
             # 3. Configs
