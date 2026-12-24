@@ -26,6 +26,12 @@ _READY = json.dumps({"type": "ready"})
 # (20 s) so routine keepalive pings don't trigger a reconnect.
 _CDS_RECV_TIMEOUT = 60.0
 
+# logger_manager writes status:logger_status every 0.5 s (its --interval).
+# If the latest one is older than this, logger_manager counts as not
+# reporting: it has stopped, or can't reach the CDS, and the last statuses
+# may no longer be true (#103).
+_MANAGER_STALE_SECONDS = 5.0
+
 # Each logger's ActivityWriter (OpenRVDAS #765) publishes
 # status:activity:<logger> about once a second.
 _ACTIVITY_PREFIX = "status:activity:"
@@ -86,8 +92,30 @@ def _logger_status(info: dict) -> dict:
     return {"status": info["status"], "config": info.get("config")}
 
 
+def _manager_status(last_status_time: float | None, now: float) -> dict:
+    """The client's manager_status payload: whether logger_manager is
+    reporting, given the CDS timestamp of its latest status:logger_status
+    (None if none has been seen), and that status's age in seconds."""
+    if last_status_time is None:
+        return {"reporting": False, "age": None}
+    age = max(0.0, now - last_status_time)
+    return {"reporting": age <= _MANAGER_STALE_SECONDS, "age": round(age, 3)}
+
+
 async def _cds_status_loop(websocket: WebSocket) -> None:
     """Subscribe to status:logger_status in the CDS and forward to the client.
+
+    Each status:logger_status record is a full snapshot of every logger, and
+    is sent as {"type": "logger_status", "data": {...}, "age": seconds} even
+    when it lists no loggers, so the client can replace what it holds.
+
+    Also reports whether logger_manager is reporting: {"type":
+    "manager_status", "reporting": bool, "age": seconds or None}, sent before
+    the first status and whenever "reporting" changes. logger_manager and the
+    CDS are separate programs, so if logger_manager stops, the CDS keeps
+    answering with empty data and its last statuses look current (#103).
+    Checked on every CDS data message, which arrive about once a second even
+    when empty.
 
     Also owns CDS connectivity reporting: sends {"type": "status",
     "cds_connected": bool} whenever the connection state changes, so
@@ -100,6 +128,18 @@ async def _cds_status_loop(websocket: WebSocket) -> None:
     """
     retry_delay = 1.0
     last_cds: bool | None = None
+    # CDS timestamp of the latest status:logger_status seen, and the
+    # "reporting" value last sent to the client (None: nothing sent yet)
+    last_status_time: float | None = None
+    last_reporting: bool | None = None
+
+    async def _notify_manager(status: dict) -> None:
+        """Send manager_status if "reporting" changed. Raises if the client
+        has gone."""
+        nonlocal last_reporting
+        if status["reporting"] != last_reporting:
+            last_reporting = status["reporting"]
+            await websocket.send_json({"type": "manager_status", **status})
 
     async def _notify(connected: bool) -> None:
         nonlocal last_cds
@@ -141,27 +181,44 @@ async def _cds_status_loop(websocket: WebSocket) -> None:
 
                     elif msg.get("type") == "data":
                         pairs = (msg.get("data") or {}).get("status:logger_status")
-                        if pairs:
-                            value = pairs[-1][1]
+                        latest = pairs[-1] if pairs else None
+                        statuses = None
+                        if (
+                            isinstance(latest, (list, tuple))
+                            and len(latest) >= 2
+                            and isinstance(latest[0], (int, float))
+                            and isinstance(latest[1], dict)
+                        ):
+                            last_status_time = float(latest[0])
                             statuses = {
                                 lid: _logger_status(info)
-                                for lid, info in value.items()
+                                for lid, info in latest[1].items()
                                 if isinstance(info, dict) and "status" in info
                             }
-                            if statuses:
-                                try:
-                                    await websocket.send_json(
-                                        {
-                                            "type": "logger_status",
-                                            "data": statuses,
-                                        }
-                                    )
-                                except Exception:
-                                    return  # Client disconnected
+                        manager = _manager_status(last_status_time, time.time())
+                        try:
+                            # Before the statuses, so the client never shows
+                            # an old snapshot as current
+                            await _notify_manager(manager)
+                            if statuses is not None:
+                                await websocket.send_json(
+                                    {
+                                        "type": "logger_status",
+                                        "data": statuses,
+                                        "age": manager["age"],
+                                    }
+                                )
+                        except Exception:
+                            return  # Client disconnected
                         await cds_ws.send(_READY)
 
         except Exception as e:
             await _notify(False)
+            # Without the CDS, logger_manager can't be heard either
+            try:
+                await _notify_manager(_manager_status(None, time.time()))
+            except Exception:
+                return  # Client disconnected
             logger.debug(
                 "CDS status loop: %s: %s, retrying in %.1fs",
                 type(e).__name__,
