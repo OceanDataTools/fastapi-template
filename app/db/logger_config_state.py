@@ -67,6 +67,11 @@ class LoggerConfigStateCRUD(CachedAsyncCRUDBase):
         )
         result = await session.execute(stmt)
         state = result.scalars().first()
+        # last_checked is set here, never left to the column's server default
+        # or onupdate: a value the database fills in is expired after the
+        # flush, and _serialize() reading it would need a lazy load, which
+        # async sessions can't do (MissingGreenlet, #132).
+        now = datetime.now(timezone.utc)
 
         if state is None:
             state = LoggerConfigState(
@@ -77,10 +82,11 @@ class LoggerConfigStateCRUD(CachedAsyncCRUDBase):
                 pid=pid,
                 errors=errors,
                 timestamp=(
-                    datetime.now(timezone.utc)
+                    now
                     if update_timestamp
                     else datetime(1970, 1, 1, tzinfo=timezone.utc)
                 ),
+                last_checked=now,
             )
             session.add(state)
         else:
@@ -93,11 +99,11 @@ class LoggerConfigStateCRUD(CachedAsyncCRUDBase):
             if errors is not None:
                 state.errors = errors
             if update_timestamp:
-                state.timestamp = datetime.now(timezone.utc)
-            if checked:
-                # A status report: stamp it even when nothing in it changed,
-                # which would otherwise issue no UPDATE (and no onupdate)
-                state.last_checked = datetime.now(timezone.utc)
+                state.timestamp = now
+            # Stamped on any change, as onupdate would, and on a status report
+            # (checked) even when nothing in it changed
+            if checked or session.is_modified(state):
+                state.last_checked = now
 
         await session.flush()
         serialized = self._serialize(state)
@@ -121,7 +127,9 @@ class LoggerConfigStateCRUD(CachedAsyncCRUDBase):
         if not state:
             return None
 
-        state.timestamp = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc)
+        state.timestamp = now
+        state.last_checked = now  # see upsert_state()
         await session.flush()
 
         serialized = self._serialize(state)

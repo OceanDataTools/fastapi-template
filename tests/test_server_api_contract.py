@@ -8,7 +8,9 @@ AsyncFastAPIServerAPI against OpenRVDAS's ServerAPI contract
   seconds, and with since_timestamp only reports after that time;
 - get_message_log() returns (timestamp, source, user, log_level, message)
   tuples at or above log_level, oldest first; only the most recent without
-  since_timestamp.
+  since_timestamp;
+- set_active_mode(), set_active_logger_config() and touch_state() work
+  whether they insert a logger's state or change it (#132).
 """
 
 import logging
@@ -87,6 +89,53 @@ class TestModesAndConfigs:
     async def test_get_logger_config_unknown_raises_key_error(self, server_api):
         with pytest.raises(KeyError):
             await server_api.get_logger_config("nope->on")
+
+
+class TestChangingModesAndConfigs:
+    """These failed with MissingGreenlet once _serialize() read last_checked,
+    which the database fills in and SQLAlchemy then expires (#132)."""
+
+    @pytest.mark.asyncio
+    async def test_set_active_mode(self, server_api):
+        await server_api.set_active_mode("underway")
+        assert await server_api.get_active_mode() == "underway"
+        assert await server_api.get_logger_config_name("gyr1") == "gyr1->on"
+
+    @pytest.mark.asyncio
+    async def test_set_active_mode_back_and_forth(self, server_api):
+        """The second and third changes update rows the first created."""
+        for mode in ("underway", "off", "underway"):
+            await server_api.set_active_mode(mode)
+            assert await server_api.get_active_mode() == mode
+        assert await server_api.get_logger_config_name("met") == "met->on"
+
+    @pytest.mark.asyncio
+    async def test_set_active_logger_config(self, server_api):
+        """get_logger_configs() gives each logger's current config, which
+        is what logger_manager runs (get_logger_config_name() gives the
+        mode's)."""
+        for config in ("gyr1->on", "gyr1->off", "gyr1->on"):
+            await server_api.set_active_logger_config("gyr1", config)
+            assert (await server_api.get_logger_configs())["gyr1"]["name"] == config
+
+    @pytest.mark.asyncio
+    async def test_change_is_reported_by_get_status(self, server_api):
+        since = time.time() - 1
+        await server_api.set_active_logger_config("gyr1", "gyr1->on")
+        status = await server_api.get_status(since_timestamp=since)
+        configs = [s["config"] for report in status.values() for s in report.values()]
+        assert "gyr1->on" in configs
+
+    @pytest.mark.asyncio
+    async def test_touch_state(self, server_api):
+        from app.db import logger_config_state_crud
+
+        await server_api.set_active_logger_config("gyr1", "gyr1->on")
+        async with AsyncSessionLocal() as session:
+            state = await logger_config_state_crud.touch_state(session, "gyr1")
+            await session.commit()
+        assert state["config_id"] == "gyr1->on"
+        assert state["last_checked"] is not None
 
 
 class TestGetStatus:
