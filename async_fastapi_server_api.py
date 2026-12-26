@@ -11,6 +11,7 @@ from os.path import dirname, realpath
 from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
+from sqlalchemy import select
 from sqlalchemy.exc import NoResultFound
 
 sys.path.append(dirname(dirname(realpath(__file__))))
@@ -36,6 +37,7 @@ from app.db import (
     mode_crud as crud_modes,
 )
 from app.db.last_update import bump_revision
+from app.models_openrvdas import LoggerConfigState
 
 
 ################################################################################
@@ -367,6 +369,46 @@ class AsyncFastAPIServerAPI:
             )
             await self._touch_last_update(session)
             return state
+        return await self._with_transaction(_inner)
+
+    async def restore_logger_config(
+        self, logger_id: str, config_id: str, expected_state: Dict[str, Any]
+    ) -> bool:
+        """Set logger_id to config_id, but only if nothing has set it since
+        it was given expected_state, as set_active_logger_config returned
+        it. Returns whether it was set.
+
+        For undoing a temporary change, such as a connection stream's
+        pause, without undoing a change someone made meanwhile (#105): a
+        new config, a mode change or a load each give the logger a newer
+        desired state, as does setting the same config again. Status
+        reports don't (update_status leaves the timestamp alone).
+
+        The check and the change are one transaction, so a change between
+        them can't be overwritten.
+        """
+        async def _inner(session):
+            # From the database, not the cache, which another process's
+            # change reaches only at its next revision check
+            result = await session.execute(
+                select(LoggerConfigState)
+                .where(LoggerConfigState.logger_id == logger_id)
+                .order_by(LoggerConfigState.timestamp.desc(), LoggerConfigState.id.desc())
+                .limit(1)
+            )
+            latest = result.scalars().first()
+            if (
+                latest is None
+                or latest.id != expected_state.get("id")
+                or expected_state.get("timestamp") is None
+                or _epoch(latest.timestamp) != _epoch(expected_state["timestamp"])
+            ):
+                return False
+            await crud_logger_config_state.upsert_state(
+                session, config_id=config_id, logger_id=logger_id, running=False, pid=0
+            )
+            await self._touch_last_update(session)
+            return True
         return await self._with_transaction(_inner)
 
     async def load_configuration(self, configuration: Dict[str, Any], preserve_mode: bool = False):

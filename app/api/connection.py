@@ -1,6 +1,7 @@
 import asyncio
 import glob
 import json
+import logging
 import socket
 import threading
 import time
@@ -341,13 +342,14 @@ async def stream_connection(
     duration = min(max(duration, 1), _MAX_DURATION)
 
     async def generate() -> AsyncGenerator[str, None]:
-        paused = False
+        # The state the pause created, so the restore can tell whether
+        # anyone has changed the logger since (#105)
+        paused_state: dict[str, Any] | None = None
         try:
             if logger_to_pause and off_config_id:
-                await server_api.set_active_logger_config(
+                paused_state = await server_api.set_active_logger_config(
                     logger_to_pause, off_config_id
                 )
-                paused = True
                 await asyncio.sleep(_PORT_RELEASE_WAIT)
 
             if conn_type == "serial":
@@ -387,12 +389,23 @@ async def stream_connection(
         except Exception as e:
             yield _sse({"type": "error", "message": str(e)})
         finally:
-            if paused and restore_config_id and logger_to_pause:
+            # Restore only if the logger is still as the pause left it: an
+            # operator's change, a mode change or a load made while the
+            # stream ran stands
+            if paused_state and restore_config_id and logger_to_pause:
                 try:
-                    await server_api.set_active_logger_config(
-                        logger_to_pause, restore_config_id
+                    restored = await server_api.restore_logger_config(
+                        logger_to_pause, restore_config_id, paused_state
                     )
+                    if not restored:
+                        logging.info(
+                            "Not restoring %s to %s: it was changed during the stream",
+                            logger_to_pause,
+                            restore_config_id,
+                        )
                 except Exception:
-                    pass
+                    logging.exception(
+                        "Restoring %s after a stream failed", logger_to_pause
+                    )
 
     return StreamingResponse(generate(), media_type="text/event-stream")
