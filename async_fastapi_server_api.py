@@ -380,6 +380,20 @@ class AsyncFastAPIServerAPI:
         return await self._with_transaction(_inner)
 
     async def load_configuration(self, configuration: Dict[str, Any], preserve_mode: bool = False):
+        """Replace the cruise definition, and give every logger its desired
+        config, as OpenRVDAS's own backends do (#101).
+
+        A new load activates the definition's default mode, and each logger
+        gets that mode's config. With preserve_mode, used when reloading the
+        same file (#102), the active mode is kept if the new definition
+        still has it, and each logger keeps the config it was set to if
+        that config is still one of its own. Otherwise the logger gets the
+        active mode's config. That's Django's preserve_mode, except that a
+        logger without a valid old config gets the *active* mode's config,
+        not the default mode's. preserve_mode may also be given as a key in
+        the definition, which is how Django's views ask for it.
+        """
+        preserve_mode = preserve_mode or bool(configuration.get("preserve_mode"))
         # The cruise block is optional, as it is to OpenRVDAS's own loaders
         cruise_cfg = configuration.get("cruise") or {}
         if not isinstance(cruise_cfg, dict):
@@ -408,6 +422,19 @@ class AsyncFastAPIServerAPI:
                 raise ValueError("; ".join(problems))
 
         async def _inner(session):
+            # What a reload keeps: the active mode, and each logger's config
+            old_mode_id: Optional[str] = None
+            old_config_ids: Dict[str, str] = {}
+            if preserve_mode:
+                old_mode = await crud_modes.get_active_mode(session)
+                old_mode_id = old_mode["id"] if old_mode else None
+                latest = await crud_logger_config_state.get_latest_status_per_logger(session)
+                old_config_ids = {
+                    logger_id: state["config_id"]
+                    for logger_id, state in latest.items()
+                    if state.get("config_id")
+                }
+
             # 0. Clear existing modes / loggers / configs so re-loading the same
             #    (or a different) cruise definition doesn't hit UNIQUE violations.
             for mode in await crud_modes.list_modes(session):
@@ -416,6 +443,9 @@ class AsyncFastAPIServerAPI:
                 await crud_loggers.delete_logger(session, logger["id"])
             for cfg in await crud_configs.list_configs(session):
                 await crud_configs.delete_config(session, cfg["id"])
+            # Deleting the loggers removed their states through the
+            # database's ON DELETE CASCADE, which the state cache doesn't see
+            await crud_logger_config_state._invalidate_prefix(("logger_config_state",))
 
             # 1. Cruise
             #    Each load replaces the cruise's id, dates and filename, so a
@@ -464,11 +494,30 @@ class AsyncFastAPIServerAPI:
                         config_id=config_name,
                     )
 
-            # 7. Default / Active Mode
+            # 7. Default and active mode
             if default_mode_id:
                 await crud_modes.set_default_mode(session, default_mode_id)
-            if not preserve_mode:
-                await crud_modes.set_active_mode(session, default_mode_id)
+            active_mode_id = old_mode_id if old_mode_id in modes_cfg else default_mode_id
+
+            # 8. Each logger's desired config, which is what logger_manager
+            #    runs (get_logger_configs). Marking the mode active alone
+            #    left the new loggers with none, so on a cruise switch the
+            #    old loggers kept running and nothing started (#101).
+            if active_mode_id:
+                await crud_modes.set_active_mode(session, active_mode_id)
+                mode_configs = modes_cfg.get(active_mode_id) or {}
+                for logger_id, logger_info in loggers_cfg.items():
+                    config_id = old_config_ids.get(logger_id)
+                    if config_id not in logger_info["configs"]:
+                        config_id = mode_configs.get(logger_id)
+                    if config_id:
+                        await crud_logger_config_state.upsert_state(
+                            session,
+                            config_id=config_id,
+                            logger_id=logger_id,
+                            running=False,
+                            pid=0,
+                        )
 
             await self._touch_last_update(session)
 
