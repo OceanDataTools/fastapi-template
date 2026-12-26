@@ -6,11 +6,10 @@ import time
 
 import websockets
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from sqlalchemy import select
 
 from app.config import settings
+from app.db.last_update import current_revision
 from app.db.session import AsyncSessionLocal
-from app.models_openrvdas import LastUpdate
 
 # "2026-05-05 12:34:56,789Z 20 INFO logger_manager.py:360 some message"
 _LOG_RE = re.compile(r"^(\S+Z)\s+(\d+)\s+(\w+)\s+(\S+)\s+(.*)$", re.DOTALL)
@@ -55,28 +54,27 @@ def _cds_url() -> str:
 
 
 async def _db_poll_loop(websocket: WebSocket) -> None:
-    """Poll LastUpdate table; push change events to the client."""
+    """Poll the LastUpdate revision; push change events to the client."""
     # Sentinel distinct from None: on a fresh install there is no LastUpdate
-    # row, so ts is None on every poll. Using None as the "first pass" marker
-    # made that look like a change each time and sent "update" every 0.5 s.
+    # row, so the revision is None on every poll. Using None as the "first
+    # pass" marker made that look like a change each time and sent "update"
+    # every 0.5 s.
     unset = object()
-    last_ts: object = unset
+    last_revision: object = unset
 
     while True:
         try:
             async with AsyncSessionLocal() as session:
-                result = await session.execute(
-                    select(LastUpdate).order_by(LastUpdate.timestamp.desc()).limit(1)
-                )
-                latest = result.scalar_one_or_none()
-                ts = latest.timestamp if latest else None
+                revision = await current_revision(session)
         except Exception as e:
             logger.debug("DB poll loop: %s: %s", type(e).__name__, e)
             await asyncio.sleep(0.5)
             continue
 
-        if last_ts is unset or ts != last_ts:
-            last_ts = ts
+        # The revision, not the timestamp: two changes within one second
+        # have the same timestamp on SQLite (#104)
+        if last_revision is unset or revision != last_revision:
+            last_revision = revision
             try:
                 await websocket.send_json({"type": "update"})
             except Exception:

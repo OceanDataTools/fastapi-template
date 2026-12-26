@@ -11,7 +11,6 @@ from os.path import dirname, realpath
 from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select, func
 from sqlalchemy.exc import NoResultFound
 
 sys.path.append(dirname(dirname(realpath(__file__))))
@@ -36,7 +35,7 @@ from app.db import (
     logger_crud as crud_loggers,
     mode_crud as crud_modes,
 )
-from app.models_openrvdas import LastUpdate
+from app.db.last_update import bump_revision
 
 
 ################################################################################
@@ -118,18 +117,9 @@ class AsyncFastAPIServerAPI:
     ############################################################################
 
     async def _touch_last_update(self, session):
-        result = await session.execute(
-            select(LastUpdate).order_by(LastUpdate.timestamp.desc()).limit(1)
-        )
-        last = result.scalar_one_or_none()
-        if last is None:
-            last = LastUpdate()
-            session.add(last)
-        else:
-            last.timestamp = func.now()
-        await session.flush()
-        await session.refresh(last)
-        return last
+        """Tell other processes' caches and the updates WebSocket that the
+        data changed (app/db/last_update.py)."""
+        await bump_revision(session)
 
     ############################################################################
     # -------------------------- Read Methods ---------------------------------

@@ -1,12 +1,10 @@
 import asyncio
 import time
-from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models_openrvdas import LastUpdate
+from app.db.last_update import bump_revision, current_revision
 
 CacheKey = Tuple[Any, ...]
 
@@ -16,18 +14,18 @@ class CachedAsyncCRUDBase:
     Async cache base class for small, semi-static reference data.
     Caches serialized DTOs only. Safe for multi-worker reads.
 
-    Uses a DB-backed LastUpdate timestamp for cross-process invalidation.
-    Timestamp checks are throttled to avoid excessive DB hits.
+    Uses the DB-backed LastUpdate revision for cross-process invalidation.
+    Revision checks are throttled to avoid excessive DB hits.
     """
 
     def __init__(self, check_interval: float = 1.0):
         self._cache: Dict[CacheKey, Any] = {}
         self._lock = asyncio.Lock()
 
-        # Last known DB update timestamp
-        self._last_update: Optional[datetime] = None
+        # Last known LastUpdate revision
+        self._last_revision: Optional[int] = None
 
-        # Throttling for DB timestamp checks
+        # Throttling for DB revision checks
         self._last_checked: Optional[float] = None
         self._check_interval = check_interval  # seconds
 
@@ -43,7 +41,7 @@ class CachedAsyncCRUDBase:
         to invalidate stale cache across workers.
         """
 
-        db_ts: Optional[datetime] = None
+        db_revision: Optional[int] = None
 
         # ---- FIX 1 + 2: DB query outside lock + throttled checks ----
         if session:
@@ -53,21 +51,17 @@ class CachedAsyncCRUDBase:
                 self._last_checked is None
                 or now - self._last_checked > self._check_interval
             ):
-                result = await session.execute(
-                    select(LastUpdate.timestamp)
-                    .order_by(LastUpdate.timestamp.desc())
-                    .limit(1)
-                )
-                db_ts = result.scalar_one_or_none()
+                db_revision = await current_revision(session)
 
                 self._last_checked = now
 
         # ---- Lock only protects in-memory state ----
         async with self._lock:
-            # If DB has a newer timestamp, invalidate cache
-            if db_ts and (self._last_update is None or db_ts > self._last_update):
+            # Any other revision means another process changed the data.
+            # (Not "greater": a database rebuilt from scratch starts over.)
+            if db_revision is not None and db_revision != self._last_revision:
                 self._cache.clear()
-                self._last_update = db_ts
+                self._last_revision = db_revision
 
             return self._cache.get(key)
 
@@ -117,7 +111,7 @@ class CachedAsyncCRUDBase:
             if not keys:
                 # ---- FIX 3: Reset timestamp on full invalidate ----
                 self._cache.clear()
-                self._last_update = None
+                self._last_revision = None
                 self._last_checked = None
             else:
                 for key in keys:
@@ -144,16 +138,6 @@ class CachedAsyncCRUDBase:
 
     async def _touch_last_update(self, session: AsyncSession):
         """
-        Updates the LastUpdate row so caches know that data has changed.
+        Bumps the LastUpdate revision so caches know that data has changed.
         """
-        result = await session.execute(
-            select(LastUpdate).order_by(LastUpdate.timestamp.desc()).limit(1)
-        )
-        last = result.scalar_one_or_none()
-
-        if last is None:
-            last = LastUpdate()
-            session.add(last)
-        else:
-            last.timestamp = func.now()
-        await session.flush()
+        await bump_revision(session)
