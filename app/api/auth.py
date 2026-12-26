@@ -113,7 +113,7 @@ def _set_refresh_cookie(response: Response, token: str, expires_at: datetime) ->
         httponly=True,
         max_age=max_age,
         samesite="strict",
-        secure=(settings.environment == "Production"),
+        secure=settings.refresh_cookie_secure,
         path="/",
     )
 
