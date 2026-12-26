@@ -5,13 +5,13 @@
 # 0.x packages, a newer minor) than CI has tested.
 fastapi>=0.168.4,<0.169
 email-validator>=2.4.0,<3
-uvicorn[standard]>=0.57.0,<0.58
+uvicorn[standard]>=0.58.0,<0.59
 asyncpg>=0.32.0,<0.33
 psycopg>=3.3.10,<4
 alembic>=1.20.1,<2
 sqlalchemy>=2.1.10,<3
 greenlet>=3.5.6,<4
-python-multipart>=0.0.34,<0.0.35
+python-multipart>=0.0.37,<0.0.38
 pydantic-settings>=2.16.4,<3
 bcrypt>=5.1.0,<6
 pyjwt>=2.15.1,<3

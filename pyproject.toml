@@ -13,13 +13,13 @@ include = "app"
 python = "^3.11"
 fastapi = "^0.168.4"
 email-validator = "^2.4.0"  # for pydantic EmailStr
-uvicorn = {extras = ["standard"], version = "^0.57.0"}
+uvicorn = {extras = ["standard"], version = "^0.58.0"}
 asyncpg = "^0.32.0"
 psycopg = "^3.3.10"
 alembic = "^1.20.1"
 sqlalchemy = "^2.1.10"
 greenlet = "^3.5.6"
-python-multipart = "^0.0.34"
+python-multipart = "^0.0.37"
 pydantic-settings = "^2.16.4"
 bcrypt = "^5.1.0"
 pyjwt = "^2.15.1"
@@ -35,8 +35,8 @@ pre-commit = "^4.7.0"
 black = "^26.12"
 isort = "^9.0"
 flake8 = "^7.5.0"
-mypy = "^2.4"
-types-PyYAML = "^6.0.12.20261206"
+mypy = "^2.5"
+types-PyYAML = "^6.0.12.20261223"
 
 [tool.mypy]
 plugins = ["pydantic.mypy"]
