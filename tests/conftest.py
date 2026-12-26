@@ -16,6 +16,12 @@ Backend selection
 Postgres-only tests: mark them ``@pytest.mark.postgres``; they are skipped
 on the SQLite run. ``TEST_DB_IS_POSTGRES`` is importable for finer checks.
 
+``TEST_SQLITE_NO_RETURNING=1`` (SQLite only): run as on an SQLite older than
+3.35, such as RHEL/Rocky 9's 3.34, which has no ``RETURNING``. SQLAlchemy then
+can't fetch values the database generates (``server_default=func.now()``) as
+part of an INSERT and leaves them unloaded, so code that reads one before it
+is loaded fails with ``MissingGreenlet``, which a newer SQLite hides (#139).
+
 All env vars are set before any app module is imported so pydantic-settings
 picks them up.
 """
@@ -173,6 +179,37 @@ if not TEST_DB_IS_POSTGRES:
         cursor.close()
 
 
+
+
+# What SQLAlchemy turns off for SQLite < 3.35 (sqlite/base.py), plus the two
+# flags derived from insert_returning, which are memoized
+_RETURNING_FLAGS = (
+    "insert_returning",
+    "update_returning",
+    "delete_returning",
+    "insert_executemany_returning",
+    "insert_executemany_returning_sort_by_parameter_order",
+)
+
+
+def _without_returning(engine, setattr_=setattr) -> None:
+    """Make an engine's dialect behave as on SQLite < 3.35, without RETURNING."""
+    dialect = engine.sync_engine.dialect
+    for flag in _RETURNING_FLAGS:
+        setattr_(dialect, flag, False)
+
+
+SQLITE_NO_RETURNING = (
+    not TEST_DB_IS_POSTGRES and os.environ.get("TEST_SQLITE_NO_RETURNING") == "1"
+)
+if SQLITE_NO_RETURNING:
+    from app.db.session import engine as _app_engine
+
+    # The test engine serves the API; the app's own engine serves
+    # AsyncFastAPIServerAPI, which logger_manager uses
+    _without_returning(_TEST_ENGINE)
+    _without_returning(_app_engine)
+
 _TestSession = sessionmaker(_TEST_ENGINE, expire_on_commit=False, class_=AsyncSession)
 
 
@@ -252,6 +289,19 @@ class _AsyncServerAPIMock:
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+@pytest.fixture
+def no_returning(monkeypatch):
+    """For one test, both engines behave as on SQLite < 3.35, without
+    RETURNING (#139); see TEST_SQLITE_NO_RETURNING for the whole suite."""
+    from app.db.session import engine as app_engine
+
+    def setattr_(obj, name, value):
+        monkeypatch.setattr(obj, name, value, raising=False)
+
+    for engine in (_TEST_ENGINE, app_engine):
+        _without_returning(engine, setattr_)
+
 
 @pytest_asyncio.fixture
 async def db_session():

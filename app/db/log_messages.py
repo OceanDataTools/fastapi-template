@@ -129,6 +129,11 @@ class LogMessageCRUD(CachedAsyncCRUDBase):
         )
         session.add(log)
         await session.flush()
+        # The database fills in timestamp (server_default). Without RETURNING
+        # (SQLite before 3.35, e.g. RHEL/Rocky 9's 3.34) SQLAlchemy can't fetch
+        # it with the INSERT and leaves it unloaded, so reading it below would
+        # need a lazy load, which an AsyncSession can't do (#139). Load it here.
+        await session.refresh(log)
 
         serialized = self._serialize_log(log)
 
