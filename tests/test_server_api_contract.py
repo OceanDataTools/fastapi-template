@@ -11,6 +11,7 @@ AsyncFastAPIServerAPI against OpenRVDAS's ServerAPI contract
   since_timestamp;
 - set_active_mode(), set_active_logger_config() and touch_state() work
   whether they insert a logger's state or change it (#132);
+- message_log() works without RETURNING, as on SQLite < 3.35 (#139);
 - load_configuration() refuses a definition that gives a config to more than
   one logger, as OpenRVDAS's other backends do (OpenRVDAS #758, #140).
 """
@@ -232,6 +233,16 @@ class TestGetStatus:
 
 
 class TestGetMessageLog:
+
+    @pytest.mark.asyncio
+    async def test_message_log_without_returning(self, server_api, no_messages, no_returning):
+        # SQLite < 3.35 (RHEL/Rocky 9) has no RETURNING, so the database's
+        # timestamp isn't fetched with the INSERT; message_log() raised
+        # MissingGreenlet reading it (#139)
+        await server_api.message_log("CommandLine", "tester", logging.INFO, "started")
+        messages = await server_api.get_message_log(source="CommandLine", log_level=logging.INFO)
+        assert [m[4] for m in messages] == ["started"]
+        assert isinstance(messages[0][0], float)
 
     @pytest.mark.asyncio
     async def test_at_or_above_level_oldest_first(self, server_api, no_messages):
