@@ -19,19 +19,19 @@ def _cruise_definition(**gyr1_extra):
     return {
         "cruise": {"id": "TEST"},
         "loggers": {
-            "gyr1": {"configs": ["gyr1->off", "gyr1->on"], **gyr1_extra},
-            "met": {"configs": ["met->off", "met->on"]},
+            "gyr1": {"configs": ["gyr1-off", "gyr1-on"], **gyr1_extra},
+            "met": {"configs": ["met-off", "met-on"]},
         },
         "modes": {
-            "off": {"gyr1": "gyr1->off", "met": "met->off"},
-            "on": {"gyr1": "gyr1->on", "met": "met->on"},
+            "off": {"gyr1": "gyr1-off", "met": "met-off"},
+            "on": {"gyr1": "gyr1-on", "met": "met-on"},
         },
         "default_mode": "off",
         "configs": {
-            "gyr1->off": {"name": "gyr1->off"},
-            "gyr1->on": {"name": "gyr1->on", "readers": {}, "writers": {}},
-            "met->off": {"name": "met->off"},
-            "met->on": {"name": "met->on", "readers": {}, "writers": {}},
+            "gyr1-off": {"name": "gyr1-off"},
+            "gyr1-on": {"name": "gyr1-on", "readers": {}, "writers": {}},
+            "met-off": {"name": "met-off"},
+            "met-on": {"name": "met-on", "readers": {}, "writers": {}},
         },
     }
 
@@ -55,9 +55,9 @@ async def server_api():
 class TestLoggerStatusForwarding:
 
     def test_status_and_config(self):
-        assert _logger_status({"status": "RUNNING", "config": "gyr1->on"}) == {
+        assert _logger_status({"status": "RUNNING", "config": "gyr1-on"}) == {
             "status": "RUNNING",
-            "config": "gyr1->on",
+            "config": "gyr1-on",
         }
 
     def test_missing_config_is_none(self):
@@ -70,14 +70,14 @@ class TestLoggerStatusForwarding:
         """An older logger_manager's activity fields are dropped."""
         info = {
             "status": "RUNNING",
-            "config": "gyr1->on",
+            "config": "gyr1-on",
             "records": 12,
             "seconds_since_data": 0.4,
             "data_status": "OK",
             "readers": [{"records": 12}],
             "pid": 123,
         }
-        assert _logger_status(info) == {"status": "RUNNING", "config": "gyr1->on"}
+        assert _logger_status(info) == {"status": "RUNNING", "config": "gyr1-on"}
 
 
 # ---------------------------------------------------------------------------

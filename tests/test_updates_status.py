@@ -27,7 +27,7 @@ def _status_batch(timestamp, loggers):
     return {"status:logger_status": [[timestamp, loggers]]}
 
 
-GYR1_RUNNING = {"gyr1": {"config": "gyr1->on", "status": "RUNNING"}}
+GYR1_RUNNING = {"gyr1": {"config": "gyr1-on", "status": "RUNNING"}}
 
 
 class TestManagerStatus:
@@ -181,7 +181,7 @@ class TestStatusLoop:
         loggers = {**GYR1_RUNNING, "bad": "not a dict", "nostatus": {"config": "x"}}
         cds = _FakeCDS([_status_batch(NOW, loggers)], rounds=1)
         sent = await _run(cds, [NOW])
-        assert sent[-1]["data"] == {"gyr1": {"status": "RUNNING", "config": "gyr1->on"}}
+        assert sent[-1]["data"] == {"gyr1": {"status": "RUNNING", "config": "gyr1-on"}}
 
     async def test_malformed_record_ignored(self):
         cds = _FakeCDS([{"status:logger_status": [["not a time", {}]]}], rounds=1)
