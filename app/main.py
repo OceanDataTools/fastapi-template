@@ -48,9 +48,7 @@ try:
     # than trusting only what was frozen into this venv's dist-info
     # metadata at install time - see that function's docstring in the
     # parent OpenRVDAS repo (logger/utils/read_version.py).
-    from logger.utils.read_version import (  # noqa: E402
-        get_version as get_openrvdas_version,
-    )
+    from logger.utils.read_version import get_version as get_openrvdas_version
 except ImportError:
 
     def get_openrvdas_version() -> str:
