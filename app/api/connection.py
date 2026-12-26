@@ -79,6 +79,20 @@ def _config_json_uses_port(
 # ---------------------------------------------------------------------------
 
 
+def _off_config_id(logger_id: str, logger_configs: list[dict[str, Any]]) -> str | None:
+    """The id of the logger's off config, or None if it has none.
+
+    OpenRVDAS names configs logger-config (gyr1-off); the older convention
+    was logger->config (gyr1->off), which still works. Prefer the logger's
+    own name, then one named off or ending in -off or ->off.
+    """
+    ids = [c["id"] for c in logger_configs]
+    for name in (f"{logger_id}-off", f"{logger_id}->off"):
+        if name in ids:
+            return name
+    return next((i for i in ids if i == "off" or i.endswith(("-off", "->off"))), None)
+
+
 def _sse(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
@@ -287,16 +301,13 @@ async def check_port(
             continue
 
         logger_configs = [c for c in configs if c.get("logger_id") == logger["id"]]
-        off_config = next(
-            (c for c in logger_configs if c["id"].endswith("->off")),
-            None,
-        )
+        off_config_id = _off_config_id(logger["id"], logger_configs)
 
         return {
             "in_use": True,
             "logger_id": logger["id"],
             "active_config_id": active_config_id,
-            "off_config_id": off_config["id"] if off_config else None,
+            "off_config_id": off_config_id,
         }
 
     return {
