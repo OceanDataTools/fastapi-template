@@ -48,3 +48,10 @@ jobs:
 
       - name: pytest
         run: poetry run pytest tests/ -q --tb=short
+
+      # As on SQLite before 3.35 (RHEL/Rocky 9 ships 3.34), which has no
+      # RETURNING; the runner's newer SQLite would hide #139-style bugs
+      - name: pytest (SQLite without RETURNING)
+        run: poetry run pytest tests/ -q --tb=short
+        env:
+          TEST_SQLITE_NO_RETURNING: "1"
