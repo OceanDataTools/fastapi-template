@@ -205,9 +205,14 @@ class LastUpdate(Base):
         onupdate=func.now(),
         nullable=False,
     )
+    # Incremented on every change; what other processes compare (#104).
+    # See app/db/last_update.py.
+    revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
 
     def __repr__(self):
-        return f"<LastUpdate timestamp={self.timestamp}>"
+        return f"<LastUpdate revision={self.revision} timestamp={self.timestamp}>"
 
 
 # -------------------

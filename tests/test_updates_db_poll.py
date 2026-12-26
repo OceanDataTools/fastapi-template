@@ -1,7 +1,7 @@
 """
 _db_poll_loop must push "update" once on connect and then only when the
-LastUpdate timestamp changes - including on a fresh install, where there is
-no LastUpdate row at all and the timestamp reads as None on every poll.
+LastUpdate revision changes - including on a fresh install, where there is
+no LastUpdate row at all and the revision reads as None on every poll.
 """
 
 import asyncio
@@ -13,8 +13,8 @@ from app.api import updates
 
 
 class _FakeSession:
-    def __init__(self, timestamps):
-        self._timestamps = timestamps
+    def __init__(self, revisions):
+        self._revisions = revisions
 
     async def __aenter__(self):
         return self
@@ -23,14 +23,15 @@ class _FakeSession:
         return False
 
     async def execute(self, _stmt):
-        ts = self._timestamps.pop(0) if len(self._timestamps) > 1 else self._timestamps[0]
-        row = None if ts is None else MagicMock(timestamp=ts)
+        revision = (
+            self._revisions.pop(0) if len(self._revisions) > 1 else self._revisions[0]
+        )
         result = MagicMock()
-        result.scalar_one_or_none.return_value = row
+        result.scalar_one_or_none.return_value = revision
         return result
 
 
-async def _run_loop(timestamps, polls):
+async def _run_loop(revisions, polls):
     """Run _db_poll_loop for `polls` iterations; return messages sent."""
     websocket = MagicMock()
     websocket.send_json = AsyncMock()
@@ -42,7 +43,7 @@ async def _run_loop(timestamps, polls):
         if calls >= polls:
             raise asyncio.CancelledError
 
-    session = _FakeSession(list(timestamps))
+    session = _FakeSession(list(revisions))
     with patch.object(updates, "AsyncSessionLocal", lambda: session), patch.object(
         updates.asyncio, "sleep", fake_sleep
     ):
@@ -58,6 +59,6 @@ async def test_no_last_update_row_sends_update_only_once():
 
 
 @pytest.mark.asyncio
-async def test_sends_update_when_timestamp_changes():
+async def test_sends_update_when_revision_changes():
     sent = await _run_loop([None, None, 1, 1, 2, 2], polls=6)
     assert sent == [{"type": "update"}] * 3
