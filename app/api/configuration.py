@@ -7,12 +7,10 @@ from typing import Any
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy.exc import NoResultFound
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import apikey_or_jwt_required
 from app.db import cruise_crud as crud_cruise
-from app.db import mode_crud as crud_modes
 from app.deps import get_async_server_api, get_async_session
 
 sys.path.append(dirname(dirname(dirname(dirname(realpath(__file__))))))
@@ -233,19 +231,16 @@ async def load_configuration(
     The operation is performed transactionally.
     """
 
-    # If the same config file is being reloaded, try to retain the active mode.
-    # Capture it now, before load_configuration wipes and recreates all modes.
-    previous_mode_id: str | None = None
+    # Reloading the same file keeps the active mode and each logger's
+    # config where they're still valid (#102); see load_configuration.
+    preserve_mode = False
     try:
         current_cruise = await crud_cruise.get_cruise(session)
-        if current_cruise and current_cruise.get("config_filename") == config_filepath:
-            try:
-                active_mode = await crud_modes.get_active_mode(session)
-                previous_mode_id = active_mode["id"] if active_mode else None
-            except (NoResultFound, Exception):
-                previous_mode_id = None
+        preserve_mode = bool(
+            current_cruise and current_cruise.get("config_filename") == config_filepath
+        )
     except Exception:
-        previous_mode_id = None
+        preserve_mode = False
 
     try:
         target = _resolve_config_path(config_filepath)
@@ -260,15 +255,10 @@ async def load_configuration(
             raise ValueError("The cruise section must be a mapping (id, start, end)")
         cruise["config_filename"] = config_filepath
 
-        await server_api.load_configuration(cfg)
+        await server_api.load_configuration(cfg, preserve_mode=preserve_mode)
 
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-
-    # Restore the previous mode if it still exists in the reloaded config.
-    # If it doesn't exist, the default mode (activated by load_configuration) stands.
-    if previous_mode_id and previous_mode_id in (cfg.get("modes") or {}):
-        await server_api.set_active_mode(previous_mode_id)
 
     # Record the file's mtime at load time as the change-detection baseline
     try:
