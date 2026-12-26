@@ -10,9 +10,12 @@ AsyncFastAPIServerAPI against OpenRVDAS's ServerAPI contract
   tuples at or above log_level, oldest first; only the most recent without
   since_timestamp;
 - set_active_mode(), set_active_logger_config() and touch_state() work
-  whether they insert a logger's state or change it (#132).
+  whether they insert a logger's state or change it (#132);
+- load_configuration() refuses a definition that gives a config to more than
+  one logger, as OpenRVDAS's other backends do (OpenRVDAS #758, #140).
 """
 
+import copy
 import logging
 import time
 
@@ -23,7 +26,7 @@ from app.db.session import AsyncSessionLocal
 from app.models_openrvdas import LogMessage
 
 GYR1_ON = {
-    "name": "gyr1->on",
+    "name": "gyr1-on",
     "readers": {"class": "UDPReader", "kwargs": {"port": 6224}},
     "writers": {"class": "TextFileWriter"},
 }
@@ -33,19 +36,19 @@ def _cruise_definition():
     return {
         "cruise": {"id": "TEST"},
         "loggers": {
-            "gyr1": {"configs": ["gyr1->off", "gyr1->on"]},
-            "met": {"configs": ["met->off", "met->on"]},
+            "gyr1": {"configs": ["gyr1-off", "gyr1-on"]},
+            "met": {"configs": ["met-off", "met-on"]},
         },
         "modes": {
-            "off": {"gyr1": "gyr1->off", "met": "met->off"},
-            "underway": {"gyr1": "gyr1->on", "met": "met->on"},
+            "off": {"gyr1": "gyr1-off", "met": "met-off"},
+            "underway": {"gyr1": "gyr1-on", "met": "met-on"},
         },
         "default_mode": "off",
         "configs": {
-            "gyr1->off": {"name": "gyr1->off"},
-            "gyr1->on": GYR1_ON,
-            "met->off": {"name": "met->off"},
-            "met->on": {"name": "met->on", "readers": {}, "writers": {}},
+            "gyr1-off": {"name": "gyr1-off"},
+            "gyr1-on": GYR1_ON,
+            "met-off": {"name": "met-off"},
+            "met-on": {"name": "met-on", "readers": {}, "writers": {}},
         },
     }
 
@@ -80,7 +83,7 @@ class TestModesAndConfigs:
 
     @pytest.mark.asyncio
     async def test_get_logger_config_returns_dict(self, server_api):
-        config = await server_api.get_logger_config("gyr1->on")
+        config = await server_api.get_logger_config("gyr1-on")
         assert isinstance(config, dict)
         assert config["readers"] == GYR1_ON["readers"]
         assert config["writers"] == GYR1_ON["writers"]
@@ -88,7 +91,42 @@ class TestModesAndConfigs:
     @pytest.mark.asyncio
     async def test_get_logger_config_unknown_raises_key_error(self, server_api):
         with pytest.raises(KeyError):
-            await server_api.get_logger_config("nope->on")
+            await server_api.get_logger_config("nope-on")
+
+
+needs_one_logger_check = pytest.mark.skipif(
+    __import__("async_fastapi_server_api").check_one_logger_per_config is None,
+    reason="needs OpenRVDAS with check_one_logger_per_config (#834)",
+)
+
+
+@needs_one_logger_check
+class TestOneLoggerPerConfig:
+
+    @staticmethod
+    async def _refused(server_api, definition, *phrases):
+        with pytest.raises(ValueError) as e:
+            await server_api.load_configuration(definition)
+        for phrase in phrases:
+            assert phrase in str(e.value)
+        # Nothing was stored: the cruise loaded before is still there
+        assert sorted(await server_api.get_modes()) == ["off", "underway"]
+        assert await server_api.get_logger_config_name("gyr1", "underway") == "gyr1-on"
+
+    @pytest.mark.asyncio
+    async def test_shared_config_refused(self, server_api):
+        definition = copy.deepcopy(_cruise_definition())
+        definition["loggers"]["gyr1"]["configs"] = ["off", "gyr1-on"]
+        definition["loggers"]["met"]["configs"] = ["off", "met-on"]
+        definition["modes"]["off"] = {"gyr1": "off", "met": "off"}
+        definition["configs"]["off"] = {"name": "off"}
+        await self._refused(server_api, definition, "'off'", "gyr1-off, met-off")
+
+    @pytest.mark.asyncio
+    async def test_mode_giving_another_logger_s_config_refused(self, server_api):
+        definition = copy.deepcopy(_cruise_definition())
+        definition["modes"]["underway"]["gyr1"] = "met-on"
+        await self._refused(server_api, definition, "'met-on'", "belongs to logger 'met'")
 
 
 class TestChangingModesAndConfigs:
@@ -99,7 +137,7 @@ class TestChangingModesAndConfigs:
     async def test_set_active_mode(self, server_api):
         await server_api.set_active_mode("underway")
         assert await server_api.get_active_mode() == "underway"
-        assert await server_api.get_logger_config_name("gyr1") == "gyr1->on"
+        assert await server_api.get_logger_config_name("gyr1") == "gyr1-on"
 
     @pytest.mark.asyncio
     async def test_set_active_mode_back_and_forth(self, server_api):
@@ -107,34 +145,34 @@ class TestChangingModesAndConfigs:
         for mode in ("underway", "off", "underway"):
             await server_api.set_active_mode(mode)
             assert await server_api.get_active_mode() == mode
-        assert await server_api.get_logger_config_name("met") == "met->on"
+        assert await server_api.get_logger_config_name("met") == "met-on"
 
     @pytest.mark.asyncio
     async def test_set_active_logger_config(self, server_api):
         """get_logger_configs() gives each logger's current config, which
         is what logger_manager runs (get_logger_config_name() gives the
         mode's)."""
-        for config in ("gyr1->on", "gyr1->off", "gyr1->on"):
+        for config in ("gyr1-on", "gyr1-off", "gyr1-on"):
             await server_api.set_active_logger_config("gyr1", config)
             assert (await server_api.get_logger_configs())["gyr1"]["name"] == config
 
     @pytest.mark.asyncio
     async def test_change_is_reported_by_get_status(self, server_api):
         since = time.time() - 1
-        await server_api.set_active_logger_config("gyr1", "gyr1->on")
+        await server_api.set_active_logger_config("gyr1", "gyr1-on")
         status = await server_api.get_status(since_timestamp=since)
         configs = [s["config"] for report in status.values() for s in report.values()]
-        assert "gyr1->on" in configs
+        assert "gyr1-on" in configs
 
     @pytest.mark.asyncio
     async def test_touch_state(self, server_api):
         from app.db import logger_config_state_crud
 
-        await server_api.set_active_logger_config("gyr1", "gyr1->on")
+        await server_api.set_active_logger_config("gyr1", "gyr1-on")
         async with AsyncSessionLocal() as session:
             state = await logger_config_state_crud.touch_state(session, "gyr1")
             await session.commit()
-        assert state["config_id"] == "gyr1->on"
+        assert state["config_id"] == "gyr1-on"
         assert state["last_checked"] is not None
 
 
@@ -144,8 +182,8 @@ class TestGetStatus:
     async def test_latest_status_per_logger(self, server_api):
         await server_api.update_status(
             {
-                "gyr1": {"config": "gyr1->off", "running": True, "pid": 123},
-                "met": {"config": "met->off", "failed": True, "errors": ["boom"]},
+                "gyr1": {"config": "gyr1-off", "running": True, "pid": 123},
+                "met": {"config": "met-off", "failed": True, "errors": ["boom"]},
             }
         )
         status = await server_api.get_status()
@@ -158,14 +196,14 @@ class TestGetStatus:
             lid: info for reports in status.values() for lid, info in reports.items()
         }
         assert set(loggers) == {"gyr1", "met"}
-        assert loggers["gyr1"]["config"] == "gyr1->off"
+        assert loggers["gyr1"]["config"] == "gyr1-off"
         assert loggers["gyr1"]["running"] is True
         assert loggers["gyr1"]["pid"] == 123
         assert loggers["met"]["failed"] is True
 
     @pytest.mark.asyncio
     async def test_unchanged_report_still_moves_the_time(self, server_api):
-        report = {"gyr1": {"config": "gyr1->off", "running": True}}
+        report = {"gyr1": {"config": "gyr1-off", "running": True}}
         await server_api.update_status(report)
         first = max(await server_api.get_status())
         time.sleep(1.1)  # SQLite keeps whole seconds
@@ -175,7 +213,7 @@ class TestGetStatus:
     @pytest.mark.asyncio
     async def test_since_timestamp(self, server_api):
         await server_api.update_status(
-            {"gyr1": {"config": "gyr1->off", "running": True}}
+            {"gyr1": {"config": "gyr1-off", "running": True}}
         )
 
         earlier = await server_api.get_status(time.time() - 3600)
@@ -186,7 +224,7 @@ class TestGetStatus:
     @pytest.mark.asyncio
     async def test_since_is_strictly_after(self, server_api):
         await server_api.update_status(
-            {"gyr1": {"config": "gyr1->off", "running": True}}
+            {"gyr1": {"config": "gyr1-off", "running": True}}
         )
         latest = await server_api.get_status()
         newest = max(latest)

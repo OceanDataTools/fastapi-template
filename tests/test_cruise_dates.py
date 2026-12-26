@@ -13,10 +13,10 @@ import pytest
 def _definition(cruise="omit"):
     """A one-logger definition; cruise is its cruise block, or "omit"."""
     definition = {
-        "loggers": {"gyr1": {"configs": ["gyr1->off"]}},
-        "modes": {"off": {"gyr1": "gyr1->off"}},
+        "loggers": {"gyr1": {"configs": ["gyr1-off"]}},
+        "modes": {"off": {"gyr1": "gyr1-off"}},
         "default_mode": "off",
-        "configs": {"gyr1->off": {"name": "gyr1->off"}},
+        "configs": {"gyr1-off": {"name": "gyr1-off"}},
     }
     if cruise != "omit":
         definition["cruise"] = cruise

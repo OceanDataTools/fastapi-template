@@ -10,6 +10,7 @@ from app.api.connection import (
     _config_json_uses_port,
     _config_uses_serial,
     _config_uses_udp,
+    _off_config_id,
     _stream_serial,
     _stream_udp,
 )
@@ -62,6 +63,35 @@ class TestConfigPortDetection:
 
     def test_empty_config_returns_false(self):
         assert not _config_json_uses_port("{}", serial_port="/dev/tty0", udp_port=None)
+
+
+class TestOffConfigId:
+    """The config check-port offers for pausing a logger (#140)."""
+
+    @staticmethod
+    def _configs(*ids):
+        return [{"id": i} for i in ids]
+
+    def test_logger_dash_off(self):
+        # The current convention, and what the templates generate
+        assert _off_config_id("gyr1", self._configs("gyr1-net", "gyr1-off")) == "gyr1-off"
+
+    def test_logger_arrow_off_still_found(self):
+        # The old convention still works
+        assert _off_config_id("gyr1", self._configs("gyr1->net", "gyr1->off")) == "gyr1->off"
+
+    def test_prefers_the_logger_s_own_name(self):
+        configs = self._configs("spare-off", "gyr1-off")
+        assert _off_config_id("gyr1", configs) == "gyr1-off"
+
+    def test_other_off_names(self):
+        assert _off_config_id("gyr1", self._configs("gyr1-net", "off")) == "off"
+        assert _off_config_id("gyr1", self._configs("gyr1-net", "all-off")) == "all-off"
+
+    def test_none_when_there_is_no_off_config(self):
+        assert _off_config_id("gyr1", self._configs("gyr1-net", "gyr1-file")) is None
+        # "offset" isn't an off config
+        assert _off_config_id("gyr1", self._configs("gyr1-offset")) is None
 
 
 # ---------------------------------------------------------------------------

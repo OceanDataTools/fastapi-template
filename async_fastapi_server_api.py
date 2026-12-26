@@ -19,6 +19,11 @@ try:
     from logger.utils.timestamp import DATE_FORMAT  # noqa: E402
 except ImportError:
     DATE_FORMAT = "%Y-%m-%d"  # type: ignore[assignment]  # as in logger.utils.timestamp
+try:
+    # Each config belongs to exactly one logger (OpenRVDAS #758)
+    from logger.utils.read_config import check_one_logger_per_config  # noqa: E402
+except ImportError:  # OpenRVDAS before #834, or no OpenRVDAS at all
+    check_one_logger_per_config = None  # type: ignore[assignment]
 
 sys.path.append(dirname(realpath(__file__)))
 from app.db.session import AsyncSessionLocal
@@ -393,6 +398,14 @@ class AsyncFastAPIServerAPI:
         for cfg_id, cfg in configs_cfg.items():
             if cfg is None:
                 raise ValueError(f"No logger for config '{cfg_id}'")
+
+        # Refuse, before storing anything, what OpenRVDAS's own backends
+        # refuse: a config listed by more than one logger, or a mode that
+        # gives a logger a config it doesn't list
+        if check_one_logger_per_config is not None:
+            problems = check_one_logger_per_config(configuration)
+            if problems:
+                raise ValueError("; ".join(problems))
 
         async def _inner(session):
             # 0. Clear existing modes / loggers / configs so re-loading the same
