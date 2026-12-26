@@ -27,10 +27,10 @@ def _cruise_definition(cruise_id="TEST", logger="gyr1"):
             "end": _date(2019, 12, 31),
             "config_filename": f"test/{cruise_id}.yaml",
         },
-        "loggers": {logger: {"configs": [f"{logger}->off"]}},
-        "modes": {"off": {logger: f"{logger}->off"}},
+        "loggers": {logger: {"configs": [f"{logger}-off"]}},
+        "modes": {"off": {logger: f"{logger}-off"}},
         "default_mode": "off",
-        "configs": {f"{logger}->off": {"name": f"{logger}->off"}},
+        "configs": {f"{logger}-off": {"name": f"{logger}-off"}},
     }
 
 

@@ -64,7 +64,7 @@ class TestListLoggers:
     async def test_logger_out_includes_running_field(self, client, db_session):
         """LoggerOut schema must include the 'running' field (Bug #2 regression guard)."""
         async with db_session.begin():
-            await _seed_logger(db_session, "test-logger-run", "test-logger-run->on", running=True)
+            await _seed_logger(db_session, "test-logger-run", "test-logger-run-on", running=True)
         await _bust_caches()
 
         resp = await client.get("/api/v1/loggers/")
@@ -78,7 +78,7 @@ class TestListLoggers:
     @pytest.mark.asyncio
     async def test_logger_out_running_false_when_stopped(self, client, db_session):
         async with db_session.begin():
-            await _seed_logger(db_session, "test-logger-stop", "test-logger-stop->on", running=False)
+            await _seed_logger(db_session, "test-logger-stop", "test-logger-stop-on", running=False)
         await _bust_caches()
 
         resp = await client.get("/api/v1/loggers/")
@@ -96,7 +96,7 @@ class TestListLoggers:
     @pytest.mark.asyncio
     async def test_get_logger_by_id(self, client, db_session):
         async with db_session.begin():
-            await _seed_logger(db_session, "test-logger-get", "test-logger-get->on", running=False)
+            await _seed_logger(db_session, "test-logger-get", "test-logger-get-on", running=False)
         await _bust_caches()
 
         resp = await client.get("/api/v1/loggers/test-logger-get")
