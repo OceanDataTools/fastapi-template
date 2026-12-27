@@ -112,6 +112,7 @@ INCLUDED_ROUTERS = [
     configs.router,
     updates.router,
     test_connection.router,
+    test_connection.readers_router,
 ]
 
 # The template's auth-pattern examples (app/api/examples.py) are never served

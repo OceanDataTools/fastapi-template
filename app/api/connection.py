@@ -75,6 +75,39 @@ def _config_json_uses_port(
     return False
 
 
+async def logger_using_port(
+    session: AsyncSession, *, serial_port: str | None, udp_port: int | None
+) -> dict[str, Any] | None:
+    """The first logger whose desired config reads serial_port or udp_port,
+    as {"logger_id", "active_config_id", "off_config_id"}, or None.
+
+    Also used by Test Connection (app/api/test_connection.py), to refuse a
+    serial port a logger holds and warn about a shared UDP port.
+    """
+    loggers = await crud_loggers.list_loggers(session)
+    configs = await crud_configs.list_configs(session)
+    config_map = {c["id"]: c for c in configs}
+
+    for logger in loggers:
+        active_config_id = logger.get("active_config")
+        if not active_config_id:
+            continue
+        config = config_map.get(active_config_id)
+        if not config or not config.get("config_json"):
+            continue
+        if not _config_json_uses_port(
+            config["config_json"], serial_port=serial_port, udp_port=udp_port
+        ):
+            continue
+        logger_configs = [c for c in configs if c.get("logger_id") == logger["id"]]
+        return {
+            "logger_id": logger["id"],
+            "active_config_id": active_config_id,
+            "off_config_id": _off_config_id(logger["id"], logger_configs),
+        }
+    return None
+
+
 # ---------------------------------------------------------------------------
 # SSE helpers
 # ---------------------------------------------------------------------------
@@ -281,36 +314,13 @@ async def check_port(
     if conn_type == "udp" and udp_port is None:
         raise HTTPException(status_code=400, detail="udp_port required for udp check")
 
-    loggers = await crud_loggers.list_loggers(session)
-    configs = await crud_configs.list_configs(session)
-    config_map = {c["id"]: c for c in configs}
-
-    for logger in loggers:
-        active_config_id = logger.get("active_config")
-        if not active_config_id:
-            continue
-        config = config_map.get(active_config_id)
-        if not config or not config.get("config_json"):
-            continue
-
-        uses_port = _config_json_uses_port(
-            config["config_json"],
-            serial_port=port if conn_type == "serial" else None,
-            udp_port=udp_port if conn_type == "udp" else None,
-        )
-        if not uses_port:
-            continue
-
-        logger_configs = [c for c in configs if c.get("logger_id") == logger["id"]]
-        off_config_id = _off_config_id(logger["id"], logger_configs)
-
-        return {
-            "in_use": True,
-            "logger_id": logger["id"],
-            "active_config_id": active_config_id,
-            "off_config_id": off_config_id,
-        }
-
+    found = await logger_using_port(
+        session,
+        serial_port=port if conn_type == "serial" else None,
+        udp_port=udp_port if conn_type == "udp" else None,
+    )
+    if found:
+        return {"in_use": True, **found}
     return {
         "in_use": False,
         "logger_id": None,
