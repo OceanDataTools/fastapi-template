@@ -4,7 +4,9 @@ How to cut a release of this template's `main` branch. This is a manual, checkli
 
 ## When to release
 
-Once a batch of base-improvement PRs has merged into `dev` and is ready to ship to `main`.
+Release little and often: whenever `dev` has a meaningful batch of base improvements, rather than letting changes pile up. A small release means a small update for each project built on this template. A monthly look, alongside the Dependabot batch, keeps it from slipping.
+
+Generic changes (theme, layout, shared components, dependency updates) belong here, on `dev`, so every project gets them. A project branch carries only what's specific to that project; the less it carries, the cheaper each update is.
 
 ## Choosing the version number
 
@@ -16,11 +18,12 @@ This repo follows [SemVer](https://semver.org/) (`MAJOR.MINOR.PATCH`):
 
 ## Steps
 
-1. Open an issue for the version bump and cut an `issue_NNN` branch from `dev`. On that branch, set the `version` field in `pyproject.toml`'s `[tool.poetry]` section to `X.Y.Z`. Commit, PR into `dev`, and merge via the GitHub UI. (The bump can't go in the release PR itself: that PR's source branch is `dev`, and nothing is pushed directly to `dev`.)
-2. Confirm CI is green on `dev`.
-3. Open a PR from `dev` into `main` via the GitHub UI, titled `Release vX.Y.Z`.
-4. Get the PR reviewed and merge it into `main` via the GitHub UI.
-5. On the resulting `main` commit, create and push an annotated tag:
+1. **Batch the dependency updates.** Dependabot targets `dev`. Just before a release, combine its open PRs into one issue and one PR on `dev`, and close the originals, so the release carries them.
+2. Open an issue for the version bump and cut an `issue_NNN` branch from `dev`. On that branch, set the `version` field in `pyproject.toml`'s `[tool.poetry]` section to `X.Y.Z`. Commit, PR into `dev`, and merge via the GitHub UI. (The bump can't go in the release PR itself: that PR's source branch is `dev`, and nothing is pushed directly to `dev`.)
+3. Confirm CI is green on `dev`.
+4. Open a PR from `dev` into `main` via the GitHub UI, titled `Release vX.Y.Z`.
+5. Get the PR reviewed and merge it into `main` via the GitHub UI, with **Create a merge commit**.
+6. On the resulting `main` commit, create and push an annotated tag:
 
    ```bash
    git checkout main
@@ -29,49 +32,64 @@ This repo follows [SemVer](https://semver.org/) (`MAJOR.MINOR.PATCH`):
    git push origin vX.Y.Z
    ```
 
-6. Create a GitHub Release from that tag, reviewing/editing the generated notes for clarity:
+7. Create a GitHub Release from that tag, reviewing/editing the generated notes for clarity:
 
    ```bash
    gh release create vX.Y.Z --generate-notes
    ```
 
-7. Once the release is published, open a tracking issue (or one per project) to rebase each `<project>` branch (e.g. `openrvdas`) and its `<project>_dev` branch (e.g. `openrvdas_dev`) against the newly released `main`, per the branching workflow in `CLAUDE.md`. See [Syncing project branches after a release](#syncing-project-branches-after-a-release) for how, including protecting downstream submodule pins before any force-push. If a rebase-tracking issue from a *previous* release is still open when this happens, close it as superseded (a rebase onto the older release is moot once a newer one exists) and reference the new tracking issue in its place — don't leave both open.
+8. **Take the release into each project straight away**, as the next section describes. The target is within days.
 
-## Syncing project branches after a release
+## Taking a release into a project
 
-Step 7's tracking issue is worked like this. The OpenRVDAS sync for v1.1.x is a worked example: fastapi-template #56 / #57 and vite-react-template #114.
+Each project branch follows `main`: `<project>` and `<project>_dev` (e.g. `openrvdas` and `openrvdas_dev`) contain the latest release of `main` plus the project's own commits. A release is taken in by **merging** it into `<project>_dev`, never by rebasing. Nothing is rewritten or force-pushed, so commits that downstream releases pin stay on the branch, and conflicts are resolved once, in the merge commit.
 
-1. **Trial run.** In a throwaway worktree, merge `main` into `<project>_dev` (`git merge-tree --write-tree --name-only` lists the conflicts) and resolve each conflicting file. This gives the final tree the rebase should produce. Note in the tracking issue which side to keep for each file, and run the full checks on it.
-2. **Rebase `<project>_dev` onto `main`.** Resolve each stop toward that final tree. If it's simpler to take the project's version at every stop, finish with one follow-up commit that sets the tree to the trial result, and describe in its message what it re-applies from `main`. Don't hand-merge lockfiles: regenerate them.
-3. **Verify** (lint, type checks, tests, build, and anything the tracking issue lists). Compare the result with the pre-rebase `<project>_dev`: apart from the resolutions, it should differ only by `main`'s changes.
-4. **Protect downstream pins** (next section). This must happen before any force-push.
-5. **Force-push `<project>_dev`** with `git push --force-with-lease=<project>_dev:<old sha> origin <project>_dev`, and wait for CI.
-6. **Move `<project>`** to the same commit with `git push --force-with-lease=<project>:<old sha> origin <new sha>:refs/heads/<project>`. First confirm that `<project>` has no commits beyond the pre-rebase `<project>_dev` (`git rev-list --no-merges <old _dev sha>..origin/<project>` is empty). A normal PR would duplicate the rewritten commits.
-7. Comment on the tracking issue with the old and new SHAs, the conflicts, what was verified, and any pin tags. Then close it.
+No backend release has been taken in this way yet. vite-react-template's v2.0.2 is the worked example: vite-react-template #222 (tracking), #223 (the merge), #224 (the sync), and OpenRVDAS #871 (the pin).
 
-### Protecting downstream submodule pins
+1. **Open a tracking issue** in this repo: "Update `<project>` to vX.Y.Z".
+2. **Merge.** Cut `issue_NNN` from `<project>_dev`, then merge the release tag:
 
-A downstream project pins exact commits of this repo as a submodule: each OpenRVDAS release tag records one `web_backend` commit. A sync rewrites `<project>` and `<project>_dev`, so those commits can end up on no branch or tag. GitHub may keep serving them by SHA for a while, but nothing guarantees it. Once one is garbage-collected, `git submodule update` fails for every release that pins it. This happened before the procedure existed, and the commits were recovered and tagged after the fact.
+   ```bash
+   git merge --no-ff vX.Y.Z
+   ```
 
-Before step 5, with the downstream repo checked out next to this one:
+   Resolve any conflicts, keeping the project's intent and `main`'s improvements. **Don't hand-merge lockfiles:** run `poetry lock` (take either side's `poetry.lock` first, then regenerate it), and bring `requirements.txt` in line with `pyproject.toml` as `CLAUDE.md` describes.
+3. **Check:** black, isort, flake8, mypy and the tests, as CI runs them, and the backend running on an install of the project, including the endpoints the release touched. Note in the tracking issue what conflicted and how each was resolved.
+4. **PR into `<project>_dev`,** merged with **Create a merge commit**. Not squashed: a squash would drop `main`'s commits from the branch's history, so it would no longer follow `main`.
+5. **Sync PR from `<project>_dev` into `<project>`,** with **Create a merge commit**, as for any sync.
+6. **Bump the pin in the project:** for OpenRVDAS, a PR against `dev` moving `web_backend`. If both templates released, bump both pins in one PR.
+7. **Close the tracking issue,** with the conflicts and what was checked.
+
+### Checking the result
+
+After the merge, `main` is an ancestor of the branch:
 
 ```bash
-scripts/check-downstream-pins.sh ../openrvdas web_backend openrvdas
+git merge-base --is-ancestor vX.Y.Z origin/<project>_dev && echo follows main
+git log --oneline vX.Y.Z..origin/<project>_dev    # the project's own commits
+git diff vX.Y.Z...origin/<project>_dev            # the project's own changes
 ```
 
-The script checks every downstream tag. It prints nothing when all pinned commits survive the sync (they're on another branch or a tag). For each `UNTAGGED` line, tag the commit and push the tag:
+### Previewing unreleased `dev` changes in a project
 
-```bash
-git tag -a openrvdas-v2.7.2-pin <sha> -m "web_backend commit pinned by OpenRVDAS v2.7.0 ... v2.7.2. Kept reachable after the vX.Y.Z sync (#NNN)."
-git push origin openrvdas-v2.7.2-pin
-```
+Project branches never contain unreleased `dev` changes. To see one in a project before it's released, merge `dev` into a local copy of `<project>_dev` and build that. Don't push it or pin it: the change reaches the project with the next release.
 
-Name the tag `<project>-<newest pinning release>-pin`, and list every pinning release in the message. A `MISSING` line means GitHub no longer has the commit. Raise that in the project repo, because those releases can't be checked out with submodules any more.
+## Downstream submodule pins
 
-**Preferred long-term fix:** have the downstream project tag its submodule commits in this repo when it cuts a release (e.g. tag `openrvdas-v2.7.3` here when OpenRVDAS v2.7.3 is released). The pin is then protected from day one, and this check becomes a safety net.
+A downstream project pins exact commits of this repo as a submodule: each OpenRVDAS release records one `web_backend` commit. Merging releases never rewrites `<project>` or `<project>_dev`, so those commits stay reachable. Two safety nets remain:
+
+- **OpenRVDAS tags its pins** here as `openrvdas-<version>` when it releases, and its CI checks that each pinned commit is on a branch or tag (`scripts/check_submodule_pins.sh` in OpenRVDAS).
+- **`scripts/check-downstream-pins.sh`** checks every downstream release's pin from this side. Run it, with the downstream repo checked out next to this one, if a project branch is ever rewritten:
+
+  ```bash
+  scripts/check-downstream-pins.sh ../openrvdas web_backend openrvdas
+  ```
+
+  It prints nothing when every pinned commit is on a branch or tag. Tag each `UNTAGGED` commit as `<project>-<newest pinning release>-pin`, listing the pinning releases in the tag's message, and push the tag. A `MISSING` line means GitHub no longer has the commit: raise it in the project repo.
 
 ## Notes
 
 - The tags `v0.0.1`/`v0.0.2` predate this procedure. `v1.0.0` was tagged manually, ahead of this document existing, reconciling the `pyproject.toml` version field (which already read `1.0.0` with no corresponding tag) with actual release history — treat it as the first release under this procedure in spirit, even though this doc didn't exist yet when it was cut.
-- This procedure covers `main` only. `<project>` branches (e.g. `openrvdas`) aren't independently tagged/released under this scheme — they track `main` via the rebase step above instead. Per-project releases, if ever needed, would be a separate addition to this doc.
+- This procedure covers `main` only. `<project>` branches (e.g. `openrvdas`) aren't independently tagged or released: they follow `main` by merging each release (see [Taking a release into a project](#taking-a-release-into-a-project)). Per-project releases, if ever needed, would be a separate addition to this doc.
+- Through v2.1.0, releases were taken into projects by rebasing `<project>_dev` onto `main` and force-moving `<project>`. That rewrote history, which orphaned commits pinned by OpenRVDAS releases; they were recovered and tagged `openrvdas-<release>-pin`. The change to merging is OceanDataTools/openrvdas#868.
 - GitHub only auto-closes an issue referenced with a closing keyword (`Closes #N`) in a PR once the commit reaches the repository's **default branch** (`main`), not when the PR merges into `dev`, and even then doesn't always fire reliably. Per `CLAUDE.md`'s Branching & PR Workflow, don't rely on this — close the issue manually as soon as its `issue_NNN` → `dev`/`<project>_dev` PR merges, rather than waiting for a release.
