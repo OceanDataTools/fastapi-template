@@ -43,9 +43,10 @@ async def get_mode(
     mode_id: str,
     session: AsyncSession = Depends(get_async_session),
 ):
-    mode = await crud_modes.get_mode(session, mode_id)
-    if not mode:
-        raise HTTPException(status_code=422, detail=f"Mode {mode_id} not found")
+    try:
+        mode = await crud_modes.get_mode(session, mode_id)
+    except NoResultFound:
+        raise HTTPException(status_code=404, detail="Mode not found")
     return mode
 
 

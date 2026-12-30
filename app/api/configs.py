@@ -29,8 +29,9 @@ async def get_config(
     config_id: str,
     session: AsyncSession = Depends(get_async_session),
 ):
-    config = await crud_configs.get_config(session, config_id)
-    if not config:
+    try:
+        config = await crud_configs.get_config(session, config_id)
+    except NoResultFound:
         raise HTTPException(status_code=404, detail="Config not found")
     return config
 
