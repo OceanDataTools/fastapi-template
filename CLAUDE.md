@@ -252,6 +252,6 @@ Issue branches are named `issue_NNN`, where `NNN` is the GitHub issue number zer
 - Never push issue work directly to `dev`, `<project>_dev`, `main`, or `<project>`.
 - All PRs are merged through the GitHub UI (not `git merge`/`gh pr merge` from the CLI).
 - Close the linked issue as soon as its PR merges into `dev`/`<project>_dev` — don't wait for the change to reach `main`. GitHub's own `Closes #N` auto-close only fires once the commit lands on the default branch (`main`), and even then isn't fully reliable, so close manually at dev-merge time by default. Exception: leave it open if the issue or PR explicitly says not to close it yet (e.g. it tracks more than just that one PR).
-- When `main` gets a new release, open issues to rebase each `<project>` branch and its `<project>_dev` branch against the updated `main`, so projects stay current with base improvements.
+- When `main` gets a new release, take it into each project soon after it's published: merge the release tag into `<project>_dev` through an `issue_NNN` PR (merge commit, never squashed), then sync `<project>_dev` into `<project>`. Never rebase or force-push project branches. Project branches follow `main`: they hold the latest release plus the project's own commits, and never unreleased `dev` changes. See `RELEASING.md`, "Taking a release into a project".
 
 See `RELEASING.md` for the step-by-step procedure to cut a release of `main`.
